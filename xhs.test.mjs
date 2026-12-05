@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { App, Screen, cards, historyContains } from './app.mjs';
-import { act, dueEngagement, engage, publish } from './jobs.mjs';
+import { App, Screen, cards, historyContains, likesInProfile } from './app.mjs';
+import { act, dueEngagement, engage, likePosts, publish } from './jobs.mjs';
 import { clock, commentFor, draftTime, latestPublish, likes, topic, validComment } from './rules.mjs';
 import { Busy, State } from './state.mjs';
 
@@ -40,9 +40,20 @@ test('like threshold and comments use conservative evidence', () => {
   assert.equal(topic('兔兔缩成一团'), 'rabbit');
   assert.equal(topic('今天的麻辣兔头'), null);
   assert.equal(commentFor('rabbit', '兔兔缩成一团'), '好圆一颗兔球🥹');
-  assert.equal(commentFor('duck', '小鸭排队'), '好可爱！');
+  assert.equal(commentFor('duck', '小鸭排队'), null);
   assert.equal(validComment('好'.repeat(19)), true);
   assert.equal(validComment('好'.repeat(20)), false);
+});
+
+test('automatic comments react to prose and avoid repeating text used today', () => {
+  const posts = ['标致小兔叽 每天亲一百下。', '妈妈我还不想起床。', '看到脸脾气如奶油般化开…', '一些小兔吃播合集🐰'];
+  const messages = posts.map((text) => commentFor('rabbit', text));
+  assert.equal(new Set(messages).size, posts.length);
+  assert.ok(messages.every(validComment));
+  assert.equal(commentFor('rabbit', '兔兔 #小兔吃播'), null);
+  assert.equal(commentFor('rabbit', '兔子吃饭这样正常吗？'), null);
+  assert.equal(commentFor('rabbit', '小兔吃播', new Set([messages[3]])), '点进来陪兔兔吃饭');
+  assert.equal(commentFor('rabbit', '小兔吃播', new Set([messages[3], '点进来陪兔兔吃饭'])), null);
 });
 
 test('home accessibility card binds the author, title, and count within one card', () => {
@@ -142,6 +153,9 @@ test('profile history matches the message and linked note in the same row', () =
     { index: 4, parentIndex: 1, kind: 'text', label: '来自笔记·宝宝 你就是我亲生的啊…… ' },
     { index: 5, kind: 'group' },
     { index: 6, parentIndex: 5, kind: 'text', label: '来自笔记·另一篇鸭子笔记' },
+    { index: 7, kind: 'group' },
+    { index: 8, parentIndex: 7, kind: 'text', label: '好可爱！' },
+    { index: 9, parentIndex: 7, kind: 'text', label: '来自笔记·揣手手' },
   ];
   const screen = new Screen({
     refsGeneration: 1,
@@ -149,6 +163,69 @@ test('profile history matches the message and linked note in the same row', () =
   });
   assert.equal(historyContains(screen, '宝宝 你就是我亲生的啊…… #小鸭子', '这小鸭宝宝也太可爱了！'), true);
   assert.equal(historyContains(screen, '另一篇鸭子笔记', '这小鸭宝宝也太可爱了！'), false);
+  assert.equal(historyContains(screen, '揣手手 #兔子兔子 #兔兔', '好可爱！'), true);
+  assert.equal(historyContains(screen, '揣手手的另一只兔 #宠物', '好可爱！'), false);
+});
+
+test('liked profile cards match both note title and author', () => {
+  const screen = new Screen({
+    refsGeneration: 1,
+    nodes: [
+      { kind: 'group', label: '笔记,鸭鸭我啊 先睡了哈,来自第一位作者,761赞，', bundleId: 'com.xingin.xhs' },
+      { kind: 'group', label: '视频,可爱的鸭鸭,来自第二位作者,255赞，', bundleId: 'com.xingin.xhs' },
+    ],
+  });
+  const targets = [
+    { id: 'first', title: '鸭鸭我啊 先睡了哈 #小鸭子', author: '第一位作者' },
+    { id: 'wrong-author', title: '鸭鸭我啊 先睡了哈', author: '第二位作者' },
+    { id: 'second', title: '可爱的鸭鸭 #养鸭', author: '第二位作者' },
+  ];
+  assert.deepEqual([...likesInProfile(screen, targets)], ['first', 'second']);
+  assert.deepEqual([...likesInProfile(screen, [...targets,
+    { ...targets[0], id: 'ambiguous' },
+  ])], ['second']);
+});
+
+test('batch likes return between posts and confirm the target count only on the profile', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const day = '2026-12-05';
+  const targets = ['first', 'second', 'third'].map((id) => ({ id, source: '鸭子', title: id, author: '作者' }));
+  const steps = [];
+  const app = {
+    checkpoint() {},
+    async locatePost(target) { steps.push(`list ${target.id}`); return target; },
+    async detail(post) { steps.push(`open ${post.id}`); return { id: post.id, toggle: {} }; },
+    async sendLike(detail, callback) {
+      await callback(() => {
+        assert.equal(state.action('like', detail.id).status, 'pending');
+        steps.push(`like ${detail.id}`);
+      });
+      return true;
+    },
+    async backTo(source) { steps.push(`back ${source}`); },
+    async verifyLikes(posts) {
+      steps.push('profile');
+      assert.equal(state.count(day, 'manual', 'like').done, 0);
+      assert.deepEqual(posts, targets);
+      return new Set(['first', 'second']);
+    },
+  };
+  const result = await likePosts(app, state, targets, day);
+  assert.deepEqual(steps, [
+    'list first', 'open first', 'like first', 'back 鸭子',
+    'list second', 'open second', 'like second', 'back 鸭子',
+    'list third', 'open third', 'like third', 'profile',
+  ]);
+  assert.equal(result.requested, 3);
+  assert.equal(result.confirmed, 2);
+  assert.deepEqual(result.actions.map(({ status }) => status), ['done', 'done', 'pending']);
+});
+
+test('compact 已点赞 labels never trigger another tap', async () => {
+  const app = new App();
+  const detail = { toggle: { label: '已点赞255' } };
+  assert.equal(await app.sendLike(detail, () => assert.fail('would remove an existing like')), false);
 });
 
 test('profile verification pulls to refresh before checking the comment', async () => {
@@ -189,7 +266,54 @@ test('profile verification pulls to refresh before checking the comment', async 
   await assert.rejects(app.verifyComment(post, '没发过'), /刷新后未稳定加载/);
 });
 
-test('comment completion requires profile evidence and only one resend', async (t) => {
+test('send waits and reads a fresh button again after a confirmed non-dispatch', async () => {
+  const message = '好可爱！';
+  const app = new App();
+  const steps = [];
+  let generation = 0;
+  app.run = async (...args) => { steps.push(args); };
+  app.snapshot = async () => {
+    steps.push(['snapshot']);
+    const rect = { x: 40, y: 50, width: 60, height: 70 };
+    return new Screen({
+      refsGeneration: ++generation,
+      nodes: [
+        { index: 1, kind: 'text-field', editable: true, value: message },
+        { index: 2, parentIndex: 0, kind: 'text', ref: 'e53', label: '发送', hittable: false, rect },
+        { index: 3, parentIndex: 0, kind: 'group', ref: 'e54', hittable: true, rect },
+      ].map((node) => ({ ...node, bundleId: 'com.xingin.xhs' })),
+    });
+  };
+  app.prepareComment = () => app.readyComment(message);
+  app.press = async (screen, button) => {
+    steps.push(['press', screen.ref(button)]);
+    if (screen.generation === 1) throw Object.assign(new Error('moving'), { dispatched: 'no' });
+  };
+  app.verifyComment = async () => { steps.push(['verify']); return true; };
+  const detail = { screen: { nodes: [{ label: '说点什么...' }] } };
+  assert.equal(await app.sendComment(detail, {}, message, (send) => send()), true);
+  assert.deepEqual(steps, [
+    ['wait', 'stable', '1800', '8000'], ['snapshot'], ['press', '@e54~s1'],
+    ['wait', 'stable', '1800', '8000'], ['snapshot'], ['press', '@e54~s2'], ['verify'],
+  ]);
+});
+
+test('an ambiguous send checks history without pressing again', async () => {
+  const app = new App();
+  let presses = 0;
+  let checks = 0;
+  app.prepareComment = async () => async () => {
+    presses++;
+    throw new Error('lost response');
+  };
+  app.verifyComment = async () => { checks++; return false; };
+  const detail = { screen: { nodes: [{ label: '说点什么...' }] } };
+  await assert.rejects(app.sendComment(detail, {}, '好可爱！', (send) => send()), /发送结果待确认/);
+  assert.equal(presses, 1);
+  assert.equal(checks, 1);
+});
+
+test('a send missing from history stays pending without a second search or send', async (t) => {
   const { state } = useState(t);
   t.after(() => state.close());
   const app = new App();
@@ -199,23 +323,20 @@ test('comment completion requires profile evidence and only one resend', async (
   let sends = 0;
   let verified = false;
   app.prepareComment = async () => async () => { sends++; };
-  app.findCommentPost = async (selected, id) => {
-    assert.deepEqual(selected, post);
-    assert.equal(id, detail.id);
-    return detail;
-  };
-  app.verifyComment = async () => {
+  app.source = async () => assert.fail('confirmation must not search again');
+  app.verifyComment = async (selected) => {
+    assert.equal(selected, post);
     assert.equal(state.action('comment', detail.id).status, 'pending');
     return verified;
   };
-  await assert.rejects(act(app, state, 'comment', detail, post, options), /重试后/);
-  assert.equal(sends, 2);
+  await assert.rejects(act(app, state, 'comment', detail, post, options), /已点击发送/);
+  assert.equal(sends, 1);
   assert.equal(state.action('comment', detail.id).status, 'pending');
-  assert.equal(state.pendingComments(options.day, options.job)[0].title, post.title);
+  assert.equal(state.pendingActions(options.day, options.job, 'comment')[0].title, post.title);
   await assert.rejects(act(app, state, 'comment', detail, post, options), /待确认/);
   verified = true;
   assert.equal(await act(app, state, 'comment', detail, post, options), true);
-  assert.equal(sends, 2);
+  assert.equal(sends, 1);
   assert.equal(state.action('comment', detail.id).status, 'done');
 });
 
@@ -278,14 +399,20 @@ test('noon likes and comments have separate five-post budgets for each keyword',
   const app = {
     checkpoint() {},
     async *pages(word) {
+      const cues = word === '兔子' ? ['吃播', '不想起床', '揣手'] : ['小碎步', '入水', '澡盆', '嘎嘎'];
       yield Array.from({ length: word === '兔子' ? 8 : 12 }, (_, index) => ({
-        id: `${word}${index}`, title: word, author: '示例作者', source: word, likes: 101,
+        id: `${word}${index}`, title: word + cues[index % cues.length], author: '示例作者', source: word, likes: 101,
       }));
     },
     async detail(post) { return { id: post.id, text: post.title }; },
     async backTo() {},
     likeCount() { return 101; },
     sendLike(detail, commit) { return commit(() => sent.push(['like', detail.id])); },
+    async verifyLikes(posts) {
+      assert.equal(sent.length, 10);
+      assert.equal(posts.length, 10);
+      return new Set(posts.map((post) => post.id));
+    },
     async sendComment(detail, post, message, commit) {
       await commit(() => sent.push(['comment', detail.id]));
       return true;

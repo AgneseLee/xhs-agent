@@ -5,7 +5,7 @@
 ```sh
 node cli.mjs search 兔子 鸭子 --min-likes 101 --limit 5
 node cli.mjs search --home --limit 10
-node cli.mjs like <id>
+node cli.mjs like ID1 ID2 ID3
 node cli.mjs comment <id>
 node cli.mjs comment <id> --text '好可爱！'
 node cli.mjs publish
@@ -13,10 +13,12 @@ node cli.mjs status
 npm test
 ```
 
-`search` 返回可传给 `like` 和 `comment` 的 ID。ID 由帖子标题和作者生成。推荐流变化后可能要重新搜索。两个互动命令会执行操作。`comment <id>` 按正文生成兔子、鸭子或猫的短评。也可用 `--text` 指定少于 20 字的评论。`publish` 只预览当前最老的草稿，`publish --apply` 发布并占用当日的发布名额。
+`search` 返回可传给 `like` 和 `comment` 的 ID。ID 由帖子标题和作者生成。推荐流变化后可能要重新搜索。两个互动命令会执行操作。`comment <id>` 根据标题和可读正文里的具体细节生成短评，跳过内容不足的帖子，避免当天重复用同一句。也可用 `--text` 指定少于 20 字的评论。`publish` 只预览当前最老的草稿，`publish --apply` 发布并占用当日的发布名额。
 
 多个搜索词会逐个搜索，`--limit` 按词计算。JSON 结果中的 `source` 标明关键词，进度和每个词的结果数写入标准错误。
 搜索后保留手机上的结果页。紧接着运行同一结果页的 `comment` 或 `like` 时，CLI 直接在这页找帖子。
+
+批量点赞逐篇进入详情执行，两篇之间返回列表。处理完后到「我 → 赞过」下拉刷新，用标题和作者核对目标帖子。输出的 `confirmed` 是个人主页上已核对的条数，之前已点赞的帖子会标为 `already-liked`。未核实的点击保留为 `pending`，不会再次点击。
 
 ## 北京时间
 
@@ -28,7 +30,9 @@ npm test
 
 设备任务串行。18:00 任务在发布前让出手机，发布后从 SQLite 中记录的阶段继续。互动有 10 分钟启动窗口，已开始的任务在当轮一小时内续跑。候选不足时记录实际数。视频点赞只有在界面明确标注点赞控件时才执行。
 
-每次核验前，CLI 到「我 → 评论」顶部下拉刷新，同时匹配评论文字和对应笔记后才标为 `done`。连续两次刷新后列表均稳定可读且找不到时，重新定位同一篇帖子并补发一次。补发后仍找不到，或刷新失败时，保留为 `pending`。再次执行同一条评论命令会刷新并复查历史。待确认记录计入发出次数上限。
+填完评论后，CLI 等界面连续稳定 1.8 秒，再读取当前的发送按钮。工具明确返回未点击时，重新等待并定位按钮。点击结果不明时先核验，仍无法确认则保留为 `pending`。
+
+每次核验前，CLI 到「我 → 评论」顶部下拉刷新，同时匹配评论文字和对应笔记后才标为 `done`。发送后若两次刷新仍找不到，或刷新失败，保留为 `pending`。再次执行同一条评论命令只刷新并复查历史。待确认记录计入发出次数上限。
 
 发布结果不明时，保留手机界面并暂停发布。核实该条草稿的结果后运行 `node cli.mjs resolve-publish published` 或 `node cli.mjs resolve-publish not-published`。
 

@@ -43,24 +43,44 @@ export function topic(text) {
   return null;
 }
 
-export function commentFor(animal, text) {
-  const cues = {
-    rabbit: [
-      [/跺脚/u, '好的，兔总说了算'],
-      [/耳朵.{0,5}(动|竖|转|抖)/u, '小雷达开机了'],
-      [/嚼|啃菜|吃草|吃饭/u, '吃得好认真哈哈哈'],
-      [/缩成|兔球|团成/u, '好圆一颗兔球🥹'],
-    ],
-    duck: [
-      [/走路|小碎步|散步/u, '谁懂这个小碎步啊'],
-      [/扎进水|扎猛子|潜水|入水/u, '鸭师傅这个入水满分'],
-    ],
-    cat: [
-      [/偷吃|被抓包/u, '被抓包还这么理直气壮'],
-      [/伸爪|试探/u, '先用猫爪测一下'],
-    ],
-  };
-  return cues[animal]?.find(([pattern]) => pattern.test(text))?.[1] ?? '好可爱！';
+const commentCues = {
+  rabbit: [
+    [/不想起床|赖床|再睡/u, '兔总申请再躺五分钟', '被窝里的兔兔拒绝起床'],
+    [/打饱嗝|饱嗝/u, '这声饱嗝也太可爱了'],
+    [/吃播/u, '兔兔吃播我能看一下午', '点进来陪兔兔吃饭'],
+    [/嚼|啃菜|吃草|吃饭/u, '吃得好认真哈哈哈', '这嚼嚼嚼谁顶得住'],
+    [/每天亲|亲一百下|亲亲/u, '亲一百下也不嫌多🥹'],
+    [/(?:看到|看见)脸.*脾气/u, '这张小脸一出场就消气了'],
+    [/小脸|突脸/u, '镜头前这张脸谁顶得住'],
+    [/揣手|收爪/u, '这小手一揣我就走不动了'],
+    [/跺脚/u, '好的，兔总说了算'],
+    [/耳朵.{0,5}(动|竖|转|抖)/u, '小雷达开机了'],
+    [/缩成|兔球|团成/u, '好圆一颗兔球🥹'],
+  ],
+  duck: [
+    [/走路|小碎步|散步/u, '谁懂这个小碎步啊', '这小步子自带节奏'],
+    [/扎进水|扎猛子|潜水|入水/u, '鸭师傅这个入水满分', '鸭鸭入水比我还利索'],
+    [/澡盆|浴盆|洗澡/u, '鸭师傅的澡盆好可爱'],
+    [/嘎嘎|鸭鸭叫/u, '嘎嘎嘎，听懂了鸭！', '鸭语正在努力听译中'],
+  ],
+  cat: [
+    [/偷吃|被抓包/u, '被抓包还这么理直气壮', '小猫的偷吃计划暴露了'],
+    [/伸爪|试探/u, '先用猫爪测一下', '小爪子先探探路'],
+    [/暖被窝|暖床/u, '小猫牌暖被窝申请一个'],
+    [/猫猫树|猫猫.*结果/u, '这棵猫猫树我也想种🥹'],
+    [/呼噜/u, '小猫发动机启动了', '这呼噜声也太催眠了'],
+  ],
+};
+
+export function commentFor(animal, text, used = new Set()) {
+  const prose = text.split(/\r?\n/u).map((line) => line.split(/[#＃]/u, 1)[0]).join('\n');
+  if (/正常吗|怎么办|求助|生病|不吃不喝|受伤|宠物医院/u.test(prose)) return null;
+  for (const [pattern, ...variants] of commentCues[animal] ?? []) {
+    if (!pattern.test(prose)) continue;
+    const comment = variants.find((phrase) => !used.has(phrase));
+    if (comment) return comment;
+  }
+  return null;
 }
 
 export function validComment(text) {

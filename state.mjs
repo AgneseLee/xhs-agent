@@ -75,6 +75,11 @@ export class State {
     `).get(id, day));
   }
 
+  commentTexts(day) {
+    return new Set(this.db.prepare("SELECT detail FROM action WHERE day = ? AND kind = 'comment'").all(day)
+      .map((row) => row.detail));
+  }
+
   count(day, job, kind, animal = null) {
     const rows = this.db.prepare(`
       SELECT status, count(*) AS n FROM action
@@ -90,18 +95,26 @@ export class State {
     return this.db.prepare("SELECT count(*) AS n FROM action WHERE day = ? AND topic = 'cat'").get(day).n;
   }
 
-  pendingComments(day, job) {
+  pendingActions(day, job, kind) {
     return this.db.prepare(`
-      SELECT action.id, action.detail, target.title
+      SELECT action.id, action.detail, target.title, target.author
       FROM action LEFT JOIN target ON target.id = action.id
-      WHERE action.day = ? AND action.job = ? AND action.kind = 'comment' AND action.status = 'pending'
-    `).all(day, job);
+      WHERE action.day = ? AND action.job = ? AND action.kind = ? AND action.status = 'pending'
+    `).all(day, job, kind);
   }
 
-  async commit({ kind, id, day, job, topic: animal = null, detail = null }, send) {
+  recordPending({ kind, id, day, job, topic: animal = null, detail = null }) {
     this.db.prepare('INSERT INTO action VALUES (?, ?, ?, ?, ?, ?, ?)').run(kind, id, day, job, animal, detail, 'pending');
+  }
+
+  discardPending(kind, id) {
+    this.db.prepare("DELETE FROM action WHERE kind = ? AND id = ? AND status = 'pending'").run(kind, id);
+  }
+
+  async commit(action, send) {
+    this.recordPending(action);
     await send();
-    this.confirm(kind, id);
+    this.confirm(action.kind, action.id);
   }
 
   confirm(kind, id) {

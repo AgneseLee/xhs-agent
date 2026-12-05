@@ -2,7 +2,7 @@
 import { delimiter, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { act, publish, tick, withApp } from './jobs.mjs';
+import { act, likePosts, publish, tick, withApp } from './jobs.mjs';
 import { clock, commentFor, topic, validComment } from './rules.mjs';
 import { Busy, State } from './state.mjs';
 
@@ -11,7 +11,7 @@ const directory = resolve(process.env.XHS_STATE_DIR || resolve(root, '.xhs'));
 const device = { binary: process.env.XHS_AGENT_DEVICE, serial: process.env.XHS_SERIAL };
 const usage = `node cli.mjs search 兔子 鸭子 [--min-likes 101] [--limit 10] [--pages 12]
 node cli.mjs search --home [--limit 10]
-node cli.mjs like <帖子 ID>
+node cli.mjs like <帖子 ID> [更多帖子 ID…]
 node cli.mjs comment <帖子 ID> [--text '好可爱！']
 node cli.mjs publish [--apply]
 node cli.mjs status
@@ -104,7 +104,21 @@ async function search(state, keywords, values) {
   });
 }
 
-async function targeted(state, command, id, message) {
+async function like(state, ids, day) {
+  const targets = [...new Set(ids)].map((id) => {
+    const post = state.target(id);
+    if (!post) throw new Error(`找不到帖子 ID ${id}，请先运行 search`);
+    return post;
+  });
+  return withApp({ ...device, resume: true }, async (app) => {
+    const result = await likePosts(app, state, targets, day);
+    app.leaveOpen = true;
+    if (result.confirmed < result.requested) process.exitCode = 1;
+    return targets.length === 1 ? { ...result.actions[0], confirmed: result.confirmed } : result;
+  });
+}
+
+async function comment(state, id, message) {
   const target = state.target(id);
   if (!target) throw new Error('找不到帖子 ID，请先运行 search');
   return withApp({ ...device, resume: true }, async (app) => {
@@ -112,14 +126,14 @@ async function targeted(state, command, id, message) {
     if (!post) throw new Error('帖子已不在可扫描的结果中，请重新 search');
     const detail = await app.detail(post);
     if (!detail || detail.unsupported) throw new Error('无法核对帖子详情或操作控件');
-    if (command === 'like' && !detail.toggle) throw new Error('这篇帖子的点赞控件缺少可确认的标签');
     const animal = topic(detail.text);
-    if (command === 'comment' && !message && !state.action('comment', detail.id)) {
-      if (!animal) throw new Error('未识别到兔子、鸭子或猫，请用 --text 指定评论');
-      message = commentFor(animal, detail.text);
+    const day = clock().day;
+    if (!message && !state.action('comment', detail.id)) {
+      message = commentFor(animal, detail.text, state.commentTexts(day));
+      if (!message) return { id, action: 'comment', status: 'skipped', reason: '没有合适的短评，可用 --text 指定' };
     }
-    const done = await act(app, state, command, detail, post, { day: clock().day, job: 'manual', message });
-    return { id, action: command, status: done ? 'done' : 'skipped' };
+    const done = await act(app, state, 'comment', detail, post, { day, job: 'manual', message });
+    return { id, action: 'comment', status: done ? 'done' : 'skipped' };
   });
 }
 
@@ -128,8 +142,10 @@ async function main() {
   if (!command || ['help', '--help', '-h'].includes(command)) return console.log(usage);
   if (!Object.hasOwn(flags, command)) throw new Error(`未知命令 ${command}\n${usage}`);
   const { values, positionals } = parseArgs({ args, options: flags[command], allowPositionals: true });
-  const required = ['like', 'comment', 'resolve-publish'].includes(command) ? 1 : 0;
-  if (command !== 'search' && positionals.length !== required) throw new Error(usage);
+  const required = ['comment', 'resolve-publish'].includes(command) ? 1 : 0;
+  if (command === 'like' ? positionals.length === 0 : command !== 'search' && positionals.length !== required) {
+    throw new Error(usage);
+  }
   if (command === 'comment' && values.text !== undefined && !validComment(values.text)) {
     throw new Error('评论须为一行，少于 20 字');
   }
@@ -143,8 +159,8 @@ async function main() {
     const result = await state.exclusive(() => {
       switch (command) {
         case 'search': return search(state, positionals, values);
-        case 'like':
-        case 'comment': return targeted(state, command, positionals[0], values.text);
+        case 'like': return like(state, positionals, day);
+        case 'comment': return comment(state, positionals[0], values.text);
         case 'publish': return withApp(device, (app) => publish(app, state, day, now, values.apply));
         case 'resolve-publish': return { slot: state.resolvePublish(positionals[0]), status: positionals[0] };
         case 'tick': return tick(state, device, now);

@@ -47,19 +47,64 @@ export async function act(app, state, kind, detail, post, { day, job, animal, me
     state.confirm(kind, detail.id);
     return true;
   }
-  if (kind === 'comment') state.remember({ ...post, id: detail.id });
+  state.remember({ ...post, id: detail.id });
   const commit = async (send) => {
-    // Finish verifying an in-flight tap before yielding the device to another job.
+    // Record the in-flight tap before yielding the device to another job.
     app.checkpoint();
     const checkpoint = app.checkpoint;
     app.checkpoint = () => {};
     try {
-      await state.commit({ kind, id: detail.id, day, job, topic: animal, detail: message ?? post.title }, send);
+      const action = { kind, id: detail.id, day, job, topic: animal, detail: message ?? post.title };
+      if (kind === 'like') {
+        state.recordPending(action);
+        try {
+          await send();
+        } catch (error) {
+          if (error.dispatched === 'no') state.discardPending(kind, detail.id);
+          throw error;
+        }
+      } else {
+        await state.commit(action, send);
+      }
     } finally {
       app.checkpoint = checkpoint;
     }
   };
   return kind === 'like' ? app.sendLike(detail, commit) : app.sendComment(detail, post, message, commit);
+}
+
+export async function likePosts(app, state, targets, day) {
+  const results = [];
+  for (const [index, target] of targets.entries()) {
+    const result = { id: target.id, status: 'not-found', actionId: target.id };
+    results.push(result);
+    const post = await app.locatePost(target);
+    if (!post) continue;
+    const detail = await app.detail(post);
+    if (!detail) continue;
+    if (!detail.unsupported) {
+      result.actionId = detail.id;
+      result.status = detail.toggle ? 'skipped' : 'unavailable';
+      try {
+        await act(app, state, 'like', detail, post, { day, job: 'manual' });
+      } catch (error) {
+        result.error = error.message;
+      }
+    } else {
+      result.status = 'unavailable';
+    }
+    if (index + 1 < targets.length) await app.backTo(post.source);
+  }
+  const verified = await app.verifyLikes(targets);
+  const actions = results.map(({ actionId, ...result }) => {
+    const pending = state.action('like', actionId)?.status === 'pending';
+    if (verified.has(result.id)) {
+      if (pending) state.confirm('like', actionId);
+      return { id: result.id, action: 'like', status: pending ? 'done' : 'already-liked' };
+    }
+    return { ...result, action: 'like', status: pending ? 'pending' : result.status };
+  });
+  return { requested: targets.length, confirmed: verified.size, actions };
 }
 
 async function pass(app, state, { day, job, kind, source, quotaTopic, limit, pages }) {
@@ -82,9 +127,11 @@ async function pass(app, state, { day, job, kind, source, quotaTopic, limit, pag
           const animal = topic(detail.text);
           const popular = home || (app.likeCount(detail) ?? post.likes) >= 101;
           const allowed = home ? animal && (animal !== 'cat' || state.catCount(day) < 2) : animal === quotaTopic;
-          if (popular && allowed) {
+          const message = kind === 'comment' && popular && allowed
+            ? commentFor(animal, detail.text, state.commentTexts(day)) : undefined;
+          if (popular && allowed && (kind === 'like' || message)) {
             const done = await act(app, state, kind, detail, post, {
-              day, job, animal, message: kind === 'comment' ? commentFor(animal, detail.text) : undefined,
+              day, job, animal, message,
             });
             // Verification leaves the app on the profile, so rebuild the source listing.
             if (kind === 'comment' && done) continue scan;
@@ -104,7 +151,7 @@ export async function engage(app, state, day, job) {
   for (const kind of ['like', 'comment']) {
     if (phase !== kind) continue;
     if (kind === 'comment') {
-      for (const pending of state.pendingComments(day, job)) {
+      for (const pending of state.pendingActions(day, job, 'comment')) {
         if (pending.title && await app.verifyComment(pending, pending.detail)) state.confirm('comment', pending.id);
       }
     }
@@ -114,8 +161,12 @@ export async function engage(app, state, day, job) {
         pages: searching ? 12 : 30,
       });
     }
-    if (kind === 'like') phase = state.phase(day, job, 'comment');
-    else if (!state.count(day, job, 'comment').pending) phase = state.phase(day, job, 'done');
+    if (kind === 'like') {
+      const pending = state.pendingActions(day, job, 'like');
+      const verified = await app.verifyLikes(pending.filter((post) => post.title && post.author));
+      for (const id of verified) state.confirm('like', id);
+      if (!state.count(day, job, 'like').pending) phase = state.phase(day, job, 'comment');
+    } else if (!state.count(day, job, 'comment').pending) phase = state.phase(day, job, 'done');
   }
   const summary = (animal) => ({
     like: state.count(day, job, 'like', animal), comment: state.count(day, job, 'comment', animal),

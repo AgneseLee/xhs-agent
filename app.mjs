@@ -12,10 +12,12 @@ const isCardTitle = (node) => isText(node) && !/^\d{1,2}:\d{2}(?::\d{2})?$/u.tes
 const canPress = (node) => node.ref && node.enabled !== false;
 const feedCard = /^(?:笔记|视频)\s+(.+?)\s+来自(.+?)\s+(\S+)赞$/u;
 const cardCount = /^草稿箱\s*[·・]\s*(\d+)$/u;
-const likeControl = (node) => node.kind === 'button' && /^(?:点赞|已点赞|取消点赞)(?:\s|$)/u.test(label(node));
+const likeControl = (node) => node.kind === 'button' && /^(?:点赞|已点赞|取消点赞)(?=\s|\d|$)/u.test(label(node));
 const liked = (node) => node?.selected || /^(?:已点赞|取消点赞)/u.test(label(node ?? {}));
 const composer = (node) => exact('说点什么...')(node) || exact('说点什么…')(node);
 const historySource = /^来自(?:笔记|视频)\s*[·・]\s*(.+)$/u;
+const likedCard = /^(?:笔记|视频)[,，](.+?)[,，]来自(.+?)[,，][^,，]*赞(?:[,，]|$)/u;
+const profileHeader = (node) => /^头像[,，]/u.test(label(node));
 
 function noteTitleMatches(first, second) {
   const a = normalize(first);
@@ -57,13 +59,33 @@ export class Screen {
   }
 }
 
+function historyTitleMatches(title, displayed) {
+  // Search cards can append tags that the profile history omits from the note title.
+  const titleWithoutTags = title.split(/[#＃]/u, 1)[0];
+  return normalize(titleWithoutTags) === normalize(displayed) || noteTitleMatches(title, displayed);
+}
+
 export function historyContains(screen, title, message) {
   return screen.nodes.some((note) => {
     const linkedTitle = historySource.exec(label(note))?.[1];
-    if (!linkedTitle || !noteTitleMatches(title, linkedTitle)) return false;
+    if (!linkedTitle || !historyTitleMatches(title, linkedTitle)) return false;
     const row = screen.parent(note);
     return row && screen.descendants(row).some((node) => isText(node) && exact(message)(node));
   });
+}
+
+export function likesInProfile(screen, targets) {
+  const found = new Set();
+  for (const node of screen.nodes) {
+    if (node.kind !== 'group') continue;
+    const match = likedCard.exec(label(node));
+    if (!match) continue;
+    const [, title, author] = match;
+    const candidates = targets.filter((post) => normalize(post.author) === normalize(author)
+      && historyTitleMatches(post.title, title));
+    if (candidates.length === 1) found.add(candidates[0].id);
+  }
+  return found;
 }
 
 function commentButton(screen, message) {
@@ -316,20 +338,42 @@ export class App {
     });
     if ((!toggle && !commentEntry) || !body || !texts.includes(post.author)) return { screen: detail, unsupported: true };
     // The detail title is shared across search and home, where card snippets may differ.
-    return { screen: detail, toggle, id: postId(post.author, body), text: `${post.title} ${body}` };
+    const heading = detail.nodes.find((node) => isText(node) && exact(body)(node));
+    const description = heading && detail.nodes.find((node) => node.index === heading.index + 1
+      && node.parentIndex === heading.parentIndex && node.hittable && isText(node));
+    const text = [post.title, body, description && label(description)].filter(Boolean).join('\n');
+    return { screen: detail, toggle, id: postId(post.author, body), text };
   }
 
   async sendLike(detail, commit) {
     if (!detail.toggle || liked(detail.toggle)) return false;
-    const before = this.likeCount(detail);
-    // The result starts on screen, so the changed accessibility state can be verified.
-    await commit(async () => {
-      await this.press(detail.screen, detail.toggle);
-      const screen = await this.snapshot();
-      const toggle = screen.one(likeControl, '点赞状态');
-      if (!liked(toggle)) throw new Error(`无法确认点赞成功（原赞数 ${before ?? '未知'}）`);
-    });
+    await commit(() => this.press(detail.screen, detail.toggle));
     return true;
+  }
+
+  async verifyLikes(targets) {
+    const found = new Set();
+    if (!targets.length) return found;
+    let screen = await this.home();
+    await this.press(screen, screen.one(isTab('我'), '个人主页'));
+    screen = await this.snapshot();
+    const selected = isTab('已选定赞过');
+    if (!screen.nodes.some(selected)) await this.press(screen, screen.one(isTab('赞过'), '赞过'));
+    await this.run('wait', 'label="已选定赞过"', '6000');
+    screen = await this.snapshot();
+    if (!screen.nodes.some(profileHeader)) {
+      await this.run('scroll', 'top', '--settle');
+      screen = await this.snapshot();
+      if (!screen.nodes.some(profileHeader)) throw new Error('无法确认已看到赞过列表顶部');
+    }
+    await this.run('scroll', 'up', '0.55', '--settle', '--settle-quiet', '1000');
+    for (let page = 0; page < 12; page++) {
+      screen = await this.snapshot();
+      screen.one(selected, '已选定赞过');
+      for (const id of likesInProfile(screen, targets)) found.add(id);
+      if (found.size === targets.length || page === 11 || !(await this.scroll())) break;
+    }
+    return found;
   }
 
   likeCount(detail) {
@@ -341,14 +385,19 @@ export class App {
     if (!entry) throw new Error('找不到评论入口');
     if (entry.hittable) await this.press(detail.screen, entry);
     else await this.run('press', `label=${JSON.stringify(label(entry))}`, '--settle');
-    let screen = await this.snapshot();
+    const screen = await this.snapshot();
     const field = screen.one((node) => node.editable, '评论输入框');
     if (!field.hintShowing && field.value?.trim() && field.value !== message) {
       this.leaveOpen = true;
       throw new Error('评论框已有其他内容');
     }
     await this.run('fill', screen.ref(field), message, '--settle');
-    screen = await this.snapshot();
+    return this.readyComment(message);
+  }
+
+  async readyComment(message) {
+    await this.run('wait', 'stable', '1800', '8000');
+    const screen = await this.snapshot();
     const send = commentButton(screen, message);
     return () => this.press(screen, send);
   }
@@ -361,7 +410,6 @@ export class App {
     if (!screen.nodes.some(selected)) {
       await this.press(screen, screen.one(isTab('评论'), '评论历史'));
     }
-    const profileHeader = (node) => /^头像[,，]/u.test(label(node));
     await this.run('wait', 'label="已选定评论"', '6000');
     for (let check = 0; check < 2; check++) {
       screen = await this.snapshot();
@@ -390,38 +438,28 @@ export class App {
     return false;
   }
 
-  async findCommentPost(post, detailId) {
-    const match = await this.locatePost(post);
-    if (match) {
-      const detail = await this.detail(match);
-      if (detail?.id === detailId) return detail;
-    }
-    throw new Error('无法重新定位同一篇帖子');
-  }
-
   async sendComment(detail, post, message, commit) {
     if (!detail.screen.nodes.some(composer)) return false;
     let send = await this.prepareComment(detail, message);
     await commit(async () => {
-      let lastError;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           await send();
         } catch (error) {
-          lastError = error;
-          if (error.dispatched === 'no' && attempt === 0) {
-            const screen = await this.snapshot();
-            const button = commentButton(screen, message);
-            send = () => this.press(screen, button);
+          if (error.dispatched === 'no') {
+            if (attempt > 0) {
+              this.leaveOpen = true;
+              throw error;
+            }
+            send = await this.readyComment(message);
             continue;
           }
+          if (await this.verifyComment(post, message)) return;
+          throw new Error('发送结果待确认', { cause: error });
         }
         if (await this.verifyComment(post, message)) return;
-        if (attempt === 0) {
-          send = await this.prepareComment(await this.findCommentPost(post, detail.id), message);
-        }
+        throw new Error('已点击发送，评论历史暂未确认');
       }
-      throw new Error('评论重试后仍未出现在个人主页', { cause: lastError });
     });
     return true;
   }
