@@ -1,0 +1,46 @@
+# 小红书 Android CLI
+
+需要 Node.js 24+、`agent-device`、ADB，以及已登录小红书的 Android 手机。手机需授权 USB 调试，并让小红书界面可交互。默认连接已验证的设备序列号 `5811d7f7`。可以通过 `XHS_SERIAL`、`XHS_AGENT_DEVICE`、`XHS_STATE_DIR` 指定设备、命令和状态目录。
+
+```sh
+node cli.mjs search 兔子 鸭子 --min-likes 101 --limit 5
+node cli.mjs search --home --limit 10
+node cli.mjs like <id>
+node cli.mjs comment <id>
+node cli.mjs comment <id> --text '好可爱！'
+node cli.mjs publish
+node cli.mjs status
+npm test
+```
+
+`search` 返回可传给 `like` 和 `comment` 的 ID。ID 由帖子标题和作者生成。推荐流变化后可能要重新搜索。两个互动命令会执行操作。`comment <id>` 按正文生成兔子、鸭子或猫的短评。也可用 `--text` 指定少于 20 字的评论。`publish` 只预览当前最老的草稿，`publish --apply` 发布并占用当日的发布名额。
+
+多个搜索词会逐个搜索，`--limit` 按词计算。JSON 结果中的 `source` 标明关键词，进度和每个词的结果数写入标准错误。
+搜索后保留手机上的结果页。紧接着运行同一结果页的 `comment` 或 `like` 时，CLI 直接在这页找帖子。
+
+## 北京时间
+
+| 时间 | 操作 |
+| --- | --- |
+| 12:00 | 搜兔子、鸭子。筛选超过 100 赞的帖子，先各点赞 5 篇，再各评论另外 5 篇。某一类不足时按实际完成数记录。 |
+| 18:00 | 首页先点赞 10 篇，再评论另外 10 篇。兔鸭优先，猫帖全天最多 2 篇。 |
+| 18:10 | 比较草稿箱时间，发最老的一条。错过多天时，只处理最近到期的一次。 |
+
+设备任务串行。18:00 任务在发布前让出手机，发布后从 SQLite 中记录的阶段继续。互动有 10 分钟启动窗口，已开始的任务在当轮一小时内续跑。候选不足时记录实际数。视频点赞只有在界面明确标注点赞控件时才执行。
+
+每次核验前，CLI 到「我 → 评论」顶部下拉刷新，同时匹配评论文字和对应笔记后才标为 `done`。连续两次刷新后列表均稳定可读且找不到时，重新定位同一篇帖子并补发一次。补发后仍找不到，或刷新失败时，保留为 `pending`。再次执行同一条评论命令会刷新并复查历史。待确认记录计入发出次数上限。
+
+发布结果不明时，保留手机界面并暂停发布。核实该条草稿的结果后运行 `node cli.mjs resolve-publish published` 或 `node cli.mjs resolve-publish not-published`。
+
+## 启用 macOS 定时任务
+
+从项目目录运行以下命令。加载后会每 30 秒检查一次，包含 Mac 唤醒和手机重连后的发布补跑。
+
+```sh
+mkdir -p ~/Library/LaunchAgents
+node cli.mjs schedule-plist > ~/Library/LaunchAgents/local.xhs-agent.plist
+plutil -lint ~/Library/LaunchAgents/local.xhs-agent.plist
+launchctl bootstrap "gui/$UID" ~/Library/LaunchAgents/local.xhs-agent.plist
+```
+
+`node cli.mjs status` 查看 SQLite 中的任务和操作状态。定时日志在 `.xhs/schedule.log` 和 `.xhs/schedule.err.log`。停用时运行 `launchctl bootout "gui/$UID/local.xhs-agent"`。

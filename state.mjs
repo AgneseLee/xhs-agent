@@ -1,0 +1,129 @@
+import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export class Busy extends Error {}
+
+export class State {
+  constructor(directory) {
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(resolve(directory, 'state.sqlite'));
+    this.lock = new DatabaseSync(resolve(directory, 'device-lock.sqlite'), { timeout: 0 });
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS target (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS job (
+        day TEXT NOT NULL, name TEXT NOT NULL, phase TEXT NOT NULL, PRIMARY KEY (day, name)
+      );
+      CREATE TABLE IF NOT EXISTS action (
+        kind TEXT NOT NULL, id TEXT NOT NULL, day TEXT NOT NULL, job TEXT NOT NULL,
+        topic TEXT, detail TEXT, status TEXT NOT NULL, PRIMARY KEY (kind, id)
+      );
+    `);
+  }
+
+  close() {
+    this.db.close();
+    this.lock.close();
+  }
+
+  async exclusive(work) {
+    try {
+      this.lock.exec('BEGIN EXCLUSIVE');
+    } catch (error) {
+      if (error.errcode === 5) throw new Busy('设备正在执行另一条命令');
+      throw error;
+    }
+    try {
+      return await work();
+    } finally {
+      this.lock.exec('ROLLBACK');
+    }
+  }
+
+  setting(name, fallback) {
+    this.db.prepare('INSERT OR IGNORE INTO setting VALUES (?, ?)').run(name, fallback);
+    return this.db.prepare('SELECT value FROM setting WHERE name = ?').get(name).value;
+  }
+
+  remember({ id, source, title, author }) {
+    this.db.prepare('INSERT OR IGNORE INTO target VALUES (?, ?, ?, ?)').run(id, source, title, author);
+  }
+
+  target(id) {
+    return this.db.prepare('SELECT * FROM target WHERE id = ?').get(id);
+  }
+
+  phase(day, name, phase) {
+    if (phase) this.db.prepare('INSERT OR REPLACE INTO job VALUES (?, ?, ?)').run(day, name, phase);
+    return this.db.prepare('SELECT phase FROM job WHERE day = ? AND name = ?').get(day, name)?.phase;
+  }
+
+  attempted(kind, ...ids) {
+    return ids.some((id) => this.action(kind, id));
+  }
+
+  action(kind, id) {
+    return this.db.prepare('SELECT * FROM action WHERE kind = ? AND id = ?').get(kind, id);
+  }
+
+  usedToday(day, ...ids) {
+    return ids.some((id) => this.db.prepare(`
+      SELECT 1 FROM action WHERE id = ? AND day = ? AND kind IN ('like', 'comment')
+    `).get(id, day));
+  }
+
+  count(day, job, kind, animal = null) {
+    const rows = this.db.prepare(`
+      SELECT status, count(*) AS n FROM action
+      WHERE day = ? AND job = ? AND kind = ? AND (? IS NULL OR topic = ?)
+      GROUP BY status
+    `).all(day, job, kind, animal, animal);
+    const done = rows.find((row) => row.status === 'done')?.n ?? 0;
+    const pending = rows.find((row) => row.status === 'pending')?.n ?? 0;
+    return { done, pending, total: done + pending };
+  }
+
+  catCount(day) {
+    return this.db.prepare("SELECT count(*) AS n FROM action WHERE day = ? AND topic = 'cat'").get(day).n;
+  }
+
+  pendingComments(day, job) {
+    return this.db.prepare(`
+      SELECT action.id, action.detail, target.title
+      FROM action LEFT JOIN target ON target.id = action.id
+      WHERE action.day = ? AND action.job = ? AND action.kind = 'comment' AND action.status = 'pending'
+    `).all(day, job);
+  }
+
+  async commit({ kind, id, day, job, topic: animal = null, detail = null }, send) {
+    this.db.prepare('INSERT INTO action VALUES (?, ?, ?, ?, ?, ?, ?)').run(kind, id, day, job, animal, detail, 'pending');
+    await send();
+    this.confirm(kind, id);
+  }
+
+  confirm(kind, id) {
+    this.db.prepare("UPDATE action SET status = 'done' WHERE kind = ? AND id = ?").run(kind, id);
+  }
+
+  pendingPublish() {
+    return this.db.prepare("SELECT * FROM action WHERE kind = 'publish' AND status = 'pending'").get();
+  }
+
+  resolvePublish(result) {
+    const pending = this.pendingPublish();
+    if (!pending) throw new Error('没有待确认的发布');
+    if (result === 'published') this.confirm('publish', pending.id);
+    else this.db.prepare("DELETE FROM action WHERE kind = 'publish' AND id = ?").run(pending.id);
+    return pending.id;
+  }
+
+  status(day) {
+    return {
+      jobs: this.db.prepare('SELECT * FROM job WHERE day = ? ORDER BY name').all(day),
+      actions: this.db.prepare("SELECT * FROM action WHERE day = ? OR status = 'pending' ORDER BY day, rowid").all(day),
+    };
+  }
+}

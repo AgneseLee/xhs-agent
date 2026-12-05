@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+import { delimiter, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { act, publish, tick, withApp } from './jobs.mjs';
+import { clock, commentFor, topic, validComment } from './rules.mjs';
+import { Busy, State } from './state.mjs';
+
+const root = fileURLToPath(new URL('.', import.meta.url));
+const directory = resolve(process.env.XHS_STATE_DIR || resolve(root, '.xhs'));
+const device = { binary: process.env.XHS_AGENT_DEVICE, serial: process.env.XHS_SERIAL };
+const usage = `node cli.mjs search 兔子 鸭子 [--min-likes 101] [--limit 10] [--pages 12]
+node cli.mjs search --home [--limit 10]
+node cli.mjs like <帖子 ID>
+node cli.mjs comment <帖子 ID> [--text '好可爱！']
+node cli.mjs publish [--apply]
+node cli.mjs status
+node cli.mjs resolve-publish <published|not-published>
+node cli.mjs tick
+node cli.mjs schedule-plist`;
+const flags = {
+  search: { 'min-likes': { type: 'string' }, limit: { type: 'string' }, pages: { type: 'string' }, home: { type: 'boolean' } },
+  like: {},
+  comment: { text: { type: 'string' } },
+  publish: { apply: { type: 'boolean' } },
+  status: {},
+  'resolve-publish': {},
+  tick: {},
+  'schedule-plist': {},
+};
+
+function integer(raw, fallback, name, min, max) {
+  const value = raw === undefined ? fallback : Number(raw);
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error(`${name} 必须在 ${min}–${max} 之间`);
+  return value;
+}
+
+function output(value) {
+  console.log(JSON.stringify(value, null, 2));
+}
+
+function schedulePlist() {
+  const xml = (value) => value.replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
+  const string = (value) => `<string>${xml(value)}</string>`;
+  const env = {
+    PATH: [process.env.PATH ?? '', '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].join(delimiter),
+    XHS_STATE_DIR: directory,
+  };
+  if (device.binary) env.XHS_AGENT_DEVICE = device.binary;
+  if (device.serial) env.XHS_SERIAL = device.serial;
+  const environment = Object.entries(env).map(([key, value]) => `    <key>${key}</key>${string(value)}`).join('\n');
+  const args = [process.execPath, resolve(root, 'cli.mjs'), 'tick'].map(string).join('');
+  console.log(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.xhs-agent</string>
+  <key>ProgramArguments</key><array>${args}</array>
+  <key>WorkingDirectory</key>${string(root)}
+  <key>EnvironmentVariables</key>
+  <dict>
+${environment}
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>30</integer>
+  <key>StandardOutPath</key>${string(resolve(directory, 'schedule.log'))}
+  <key>StandardErrorPath</key>${string(resolve(directory, 'schedule.err.log'))}
+</dict>
+</plist>`);
+}
+
+async function search(state, keywords, values) {
+  const limit = integer(values.limit, 10, '--limit', 1, 200);
+  const minimum = integer(values['min-likes'], values.home ? 0 : 101, '--min-likes', 0, Number.MAX_SAFE_INTEGER);
+  const pages = integer(values.pages, 12, '--pages', 1, 100);
+  const sources = values.home ? ['home'] : [...new Set(keywords.map((word) => word.trim()).filter(Boolean))];
+  if (sources.length === 0 || (values.home && keywords.length)) throw new Error('传入关键词或 --home');
+  return withApp(device, async (app) => {
+    const results = [];
+    for (const source of sources) {
+      const seen = new Set();
+      if (sources.length > 1) console.error(`正在搜索「${source}」`);
+      try {
+        for await (const posts of app.pages(source, pages)) {
+          for (const post of posts) {
+            if (seen.has(post.id) || (post.likes ?? -1) < minimum) continue;
+            state.remember(post);
+            const { id, title, author, likes: countLabel } = post;
+            seen.add(id);
+            results.push({ id, title, author, minConfirmedLikes: countLabel, source });
+            if (seen.size >= limit) break;
+          }
+          if (seen.size >= limit) break;
+        }
+        if (sources.length > 1) console.error(`「${source}」找到 ${seen.size} 篇`);
+      } catch (error) {
+        if (sources.length === 1) throw error;
+        console.error(`「${source}」搜索中断，已找到 ${seen.size} 篇。 ${error.message}`);
+        process.exitCode = 1;
+      }
+    }
+    if (results.length) app.leaveOpen = true;
+    return results;
+  });
+}
+
+async function targeted(state, command, id, message) {
+  const target = state.target(id);
+  if (!target) throw new Error('找不到帖子 ID，请先运行 search');
+  return withApp({ ...device, resume: true }, async (app) => {
+    const post = await app.locatePost(target);
+    if (!post) throw new Error('帖子已不在可扫描的结果中，请重新 search');
+    const detail = await app.detail(post);
+    if (!detail || detail.unsupported) throw new Error('无法核对帖子详情或操作控件');
+    if (command === 'like' && !detail.toggle) throw new Error('这篇帖子的点赞控件缺少可确认的标签');
+    const animal = topic(detail.text);
+    if (command === 'comment' && !message && !state.action('comment', detail.id)) {
+      if (!animal) throw new Error('未识别到兔子、鸭子或猫，请用 --text 指定评论');
+      message = commentFor(animal, detail.text);
+    }
+    const done = await act(app, state, command, detail, post, { day: clock().day, job: 'manual', message });
+    return { id, action: command, status: done ? 'done' : 'skipped' };
+  });
+}
+
+async function main() {
+  const [command, ...args] = process.argv.slice(2);
+  if (!command || ['help', '--help', '-h'].includes(command)) return console.log(usage);
+  if (!Object.hasOwn(flags, command)) throw new Error(`未知命令 ${command}\n${usage}`);
+  const { values, positionals } = parseArgs({ args, options: flags[command], allowPositionals: true });
+  const required = ['like', 'comment', 'resolve-publish'].includes(command) ? 1 : 0;
+  if (command !== 'search' && positionals.length !== required) throw new Error(usage);
+  if (command === 'comment' && values.text !== undefined && !validComment(values.text)) {
+    throw new Error('评论须为一行，少于 20 字');
+  }
+  if (command === 'resolve-publish' && !['published', 'not-published'].includes(positionals[0])) throw new Error(usage);
+  const state = new State(directory);
+  try {
+    if (command === 'schedule-plist') return schedulePlist();
+    const now = new Date();
+    const { day } = clock(now);
+    if (command === 'status') return output(state.status(day));
+    const result = await state.exclusive(() => {
+      switch (command) {
+        case 'search': return search(state, positionals, values);
+        case 'like':
+        case 'comment': return targeted(state, command, positionals[0], values.text);
+        case 'publish': return withApp(device, (app) => publish(app, state, day, now, values.apply));
+        case 'resolve-publish': return { slot: state.resolvePublish(positionals[0]), status: positionals[0] };
+        case 'tick': return tick(state, device, now);
+      }
+    });
+    if (command !== 'tick' || result.length) output(result);
+    if (command === 'tick' && result.some((job) => job.error)) process.exitCode = 1;
+  } catch (error) {
+    if (command !== 'tick' || !(error instanceof Busy)) throw error;
+  } finally {
+    state.close();
+  }
+}
+
+main().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
