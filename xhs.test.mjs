@@ -133,16 +133,43 @@ test('resume only reuses the active session on the configured Android phone', as
   const screen = { nodes: [{}] };
   let sessionId = 'phone-a';
   let opens = 0;
+  let awake = false;
   app.run = async (...args) => {
     assert.deepEqual(args, ['session', 'list']);
     return { sessions: [{ name: 'xhs-agent', platform: 'android', id: sessionId }] };
   };
-  app.snapshot = async () => screen;
+  app.wakePhone = async () => { awake = true; };
+  app.snapshot = async () => {
+    assert.ok(awake);
+    return screen;
+  };
   app.open = async () => ++opens;
   assert.equal(await app.resume(), screen);
   assert.equal(opens, 0);
   sessionId = 'phone-b';
   assert.equal(await app.resume(), 1);
+});
+
+test('opening the app wakes an asleep phone first and leaves an awake phone alone', async () => {
+  const app = new App();
+  const commands = [];
+  let awake = false;
+  app.adb = async (...args) => {
+    commands.push(args);
+    if (args[0] === 'dumpsys') return `  mWakefulness=${awake ? 'Awake' : 'Asleep'}\n`;
+    awake = true;
+  };
+  app.run = async (command) => {
+    assert.ok(awake);
+    commands.push([command]);
+    return { snapshot: { refsGeneration: 1, nodes: [] } };
+  };
+  await app.open();
+  await app.open();
+  assert.deepEqual(commands, [
+    ['dumpsys', 'power'], ['input', 'keyevent', 'KEYCODE_WAKEUP'], ['dumpsys', 'power'], ['open'],
+    ['dumpsys', 'power'], ['open'],
+  ]);
 });
 
 test('profile history matches the message and linked note in the same row', () => {
@@ -226,6 +253,38 @@ test('compact 已点赞 labels never trigger another tap', async () => {
   const app = new App();
   const detail = { toggle: { label: '已点赞255' } };
   assert.equal(await app.sendLike(detail, () => assert.fail('would remove an existing like')), false);
+});
+
+test('video likes use the heart group and respect the icon’s selected state', async () => {
+  const makeScreen = (nodes) => new Screen({
+    refsGeneration: 1,
+    nodes: nodes.map((node) => ({ ...node, bundleId: 'com.xingin.xhs', ref: `e${node.index}` })),
+  });
+  const list = makeScreen([{ index: 1, kind: 'group', label: '视频 可爱的侏儒兔 来自小兔芋圆 17赞' }]);
+  const [post] = cards(list, 'home');
+  for (const [selected, hasSeekBar] of [[false, true], [true, true], [false, false]]) {
+    const detailScreen = makeScreen([
+      { index: 1, kind: 'text', label: post.title },
+      { index: 2, kind: 'text', label: post.author },
+      { index: 3, kind: 'text', label: '说点什么…' },
+      { index: 4, kind: hasSeekBar ? 'videoseekbar' : 'group' },
+      { index: 5, kind: 'group' },
+      { index: 6, parentIndex: 5, kind: 'group', hittable: true, selected: false },
+      { index: 7, parentIndex: 6, kind: 'image', selected },
+      { index: 8, parentIndex: 6, kind: 'text', label: selected ? '18' : '17' },
+      { index: 9, parentIndex: 5, kind: 'button', label: '收藏2' },
+      { index: 10, parentIndex: 5, kind: 'button', label: '评论 1' },
+    ]);
+    const app = new App();
+    const screens = [list, detailScreen];
+    const pressed = [];
+    app.snapshot = async () => screens.shift();
+    app.press = async (screen, node) => pressed.push(screen.ref(node));
+    const detail = await app.detail(post);
+    assert.equal(app.likeCount(detail), hasSeekBar ? (selected ? 18 : 17) : null);
+    assert.equal(await app.sendLike(detail, (send) => send()), hasSeekBar && !selected);
+    assert.deepEqual(pressed, hasSeekBar && !selected ? ['@e1~s1', '@e6~s1'] : ['@e1~s1']);
+  }
 });
 
 test('profile verification pulls to refresh before checking the comment', async () => {

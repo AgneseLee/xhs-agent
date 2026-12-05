@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { draftTime, likes, normalize, postId } from './rules.mjs';
 
@@ -63,6 +64,26 @@ function historyTitleMatches(title, displayed) {
   // Search cards can append tags that the profile history omits from the note title.
   const titleWithoutTags = title.split(/[#＃]/u, 1)[0];
   return normalize(titleWithoutTags) === normalize(displayed) || noteTitleMatches(title, displayed);
+}
+
+function videoLike(screen) {
+  if (!screen.nodes.some((node) => node.kind === 'videoseekbar') || !screen.nodes.some(composer)) return null;
+  const saves = screen.nodes.filter((node) => node.kind === 'button' && /^收藏(?=\s|\d|$)/u.test(label(node)));
+  if (saves.length !== 1) return null;
+  const parent = screen.parent(saves[0]);
+  if (!parent) return null;
+  const buttons = screen.children(parent);
+  const [heart, save, comment] = buttons;
+  if (buttons.length !== 3 || save !== saves[0] || comment.kind !== 'button'
+    || !/^评论(?=\s|\d|$)/u.test(label(comment))
+    || heart.kind !== 'group' || label(heart) || !heart.hittable || !canPress(heart)) return null;
+  const children = screen.children(heart);
+  const [icon, counter] = children;
+  if (children.length !== 2 || icon.kind !== 'image' || typeof icon.selected !== 'boolean' || counter.kind !== 'text') {
+    return null;
+  }
+  const count = likes(label(counter));
+  return count === null ? null : { toggle: { ...heart, selected: icon.selected }, count };
 }
 
 export function historyContains(screen, title, message) {
@@ -191,7 +212,30 @@ export class App {
     return result.data;
   }
 
+  async adb(...args) {
+    this.checkpoint();
+    const { stdout } = await exec('adb', ['-s', this.serial, 'shell', ...args], { timeout: 5_000 });
+    return stdout;
+  }
+
+  async wakePhone() {
+    const isAwake = async () => {
+      const power = await this.adb('dumpsys', 'power');
+      const wakefulness = /^\s*mWakefulness=(\w+)/mu.exec(power)?.[1];
+      if (!wakefulness) throw new Error('无法读取手机的唤醒状态');
+      return wakefulness === 'Awake';
+    };
+    if (await isAwake()) return;
+    await this.adb('input', 'keyevent', 'KEYCODE_WAKEUP');
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (await isAwake()) return;
+      await delay(200);
+    }
+    throw new Error('手机未能唤醒');
+  }
+
   async open() {
+    await this.wakePhone();
     const result = await this.run('open', APP, '--foreground', '--platform', 'android', '--serial', this.serial);
     this.opened = true;
     return result.snapshot ? new Screen(result.snapshot) : this.snapshot();
@@ -201,6 +245,7 @@ export class App {
     const { sessions } = await this.run('session', 'list');
     if (sessions.some((session) => session.name === 'xhs-agent'
       && session.platform === 'android' && session.id === this.serial)) {
+      await this.wakePhone();
       try {
         const screen = await this.snapshot();
         if (screen.nodes.length) {
@@ -328,7 +373,9 @@ export class App {
       await this.press(screen, matches[0].node);
     }
     const detail = await this.snapshot();
-    const toggle = detail.nodes.find(likeControl);
+    const labeledToggle = detail.nodes.find(likeControl);
+    const video = labeledToggle ? null : videoLike(detail);
+    const toggle = labeledToggle ?? video?.toggle;
     const commentEntry = detail.nodes.find(composer);
     const texts = detail.nodes.filter((node) => isText(node)
       || (node.kind === 'group' && label(node).endsWith('展开'))).map(label);
@@ -342,7 +389,7 @@ export class App {
     const description = heading && detail.nodes.find((node) => node.index === heading.index + 1
       && node.parentIndex === heading.parentIndex && node.hittable && isText(node));
     const text = [post.title, body, description && label(description)].filter(Boolean).join('\n');
-    return { screen: detail, toggle, id: postId(post.author, body), text };
+    return { screen: detail, toggle, videoLikeCount: video?.count, id: postId(post.author, body), text };
   }
 
   async sendLike(detail, commit) {
@@ -377,7 +424,8 @@ export class App {
   }
 
   likeCount(detail) {
-    return detail.toggle ? likes(label(detail.toggle).replace(/^(?:点赞|已点赞|取消点赞)\s*/u, '')) : null;
+    if (!detail.toggle) return null;
+    return detail.videoLikeCount ?? likes(label(detail.toggle).replace(/^(?:点赞|已点赞|取消点赞)\s*/u, ''));
   }
 
   async prepareComment(detail, message) {
