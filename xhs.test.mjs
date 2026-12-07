@@ -6,7 +6,7 @@ import test from 'node:test';
 import { App, Screen, cards, historyContains, likesInProfile } from './app.mjs';
 import { generateComment } from './comment-agent.mjs';
 import { loadConfig } from './config.mjs';
-import { act, dueEngagement, engage, likePosts, publish, tick } from './jobs.mjs';
+import { act, dueEngagement, engage, likePosts, publish, scheduleStatus, tick } from './jobs.mjs';
 import { clock, draftTime, likes, scheduledSlot, topic, validComment } from './rules.mjs';
 import { Busy, State } from './state.mjs';
 
@@ -510,6 +510,45 @@ test('engagement can resume after its start window and honors completed phases',
   assert.equal(dueAt('18:11:00').task.id, 2);
   state.phase(day, 'home', 'done');
   assert.equal(dueAt('18:11:00'), undefined);
+});
+
+test('schedule status reads every task and its progress without advancing it', (t) => {
+  const { dir, state } = useState(t);
+  t.after(() => state.close());
+  const day = '2026-12-05';
+  const window = { startWindowMinutes: 10, runWindowMinutes: 60 };
+  const config = {
+    checkIntervalSeconds: 30,
+    schedule: [
+      { ...window, id: 1, type: 'search', starttime: '12:00', keywords: { 兔子: 'rabbit' }, actions: { like: 5 } },
+      { ...window, id: 2, type: 'home', starttime: '18:00', actions: { comment: 10 } },
+      { id: 3, type: 'publish', starttime: '18:10', yieldBeforeSeconds: 30 },
+    ],
+  };
+  const readOnly = new State(dir, { readOnly: true });
+  t.after(() => readOnly.close());
+  const check = (time) => scheduleStatus(readOnly, config, new Date(`${day}T${time}+08:00`));
+  const statuses = (time) => check(time).tasks.map((task) => task.status);
+  assert.deepEqual(statuses('12:00:00'), ['due', 'upcoming', 'upcoming']);
+  assert.deepEqual(statuses('12:10:00'), ['missed', 'upcoming', 'upcoming']);
+  assert.equal(state.phase(day, 'search'), undefined);
+  assert.equal(state.setting('schedule_started'), undefined);
+
+  state.recordPending({ kind: 'like', id: 'rabbit', day, job: 'search', topic: 'rabbit' });
+  state.confirm('like', 'rabbit');
+  state.phase(day, 'search', 'done');
+  state.phase(day, 'home', 'comment');
+  state.recordPending({ kind: 'comment', id: 'cat', day, job: 'home', topic: 'cat' });
+  state.recordPending({ kind: 'publish', id: day, day, job: 'drafts', detail: '一条草稿' });
+
+  const report = check('18:11:00');
+  assert.deepEqual(report.tasks.map((task) => task.status), ['done', 'resumable', 'pending-confirmation']);
+  assert.equal(report.tasks[0].progress.keywords.兔子.like.done, 1);
+  assert.equal(report.tasks[1].progress.comment.pending, 1);
+  assert.equal(report.tasks[2].actionStatus, 'pending');
+  assert.deepEqual(report.pendingPublish, { day, title: '一条草稿' });
+  assert.equal(check('19:00:00').tasks[1].status, 'expired');
+  assert.equal(state.phase(day, 'home'), 'comment');
 });
 
 test('noon likes and comments have separate five-post budgets for each keyword', async (t) => {

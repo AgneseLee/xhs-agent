@@ -1,17 +1,23 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export class Busy extends Error {}
 
 export class State {
-  constructor(directory) {
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(resolve(directory, 'state.sqlite'));
-    this.lock = new DatabaseSync(resolve(directory, 'device-lock.sqlite'), { timeout: 0 });
+  constructor(directory, { readOnly = false } = {}) {
+    const filename = resolve(directory, 'state.sqlite');
+    if (readOnly && existsSync(filename)) {
+      this.db = new DatabaseSync(filename, { readOnly: true });
+      return;
+    }
+    if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
+    this.db = new DatabaseSync(readOnly ? ':memory:' : filename);
+    if (!readOnly) {
+      this.lock = new DatabaseSync(resolve(directory, 'device-lock.sqlite'), { timeout: 0 });
+      this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
+    }
     this.db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS target (id TEXT PRIMARY KEY, source TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS job (
@@ -26,7 +32,7 @@ export class State {
 
   close() {
     this.db.close();
-    this.lock.close();
+    this.lock?.close();
   }
 
   async exclusive(work) {
@@ -44,8 +50,8 @@ export class State {
   }
 
   setting(name, fallback) {
-    this.db.prepare('INSERT OR IGNORE INTO setting VALUES (?, ?)').run(name, fallback);
-    return this.db.prepare('SELECT value FROM setting WHERE name = ?').get(name).value;
+    if (fallback !== undefined) this.db.prepare('INSERT OR IGNORE INTO setting VALUES (?, ?)').run(name, fallback);
+    return this.db.prepare('SELECT value FROM setting WHERE name = ?').get(name)?.value;
   }
 
   remember({ id, source, title, author }) {

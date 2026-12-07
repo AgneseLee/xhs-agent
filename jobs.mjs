@@ -143,6 +143,18 @@ async function pass(app, state, { day, job, kind, source, quotaTopic, limit, tas
   }
 }
 
+function engagementProgress(state, day, task) {
+  const job = jobName(task.id);
+  const summary = (animal) => ({
+    like: state.count(day, job, 'like', animal), comment: state.count(day, job, 'comment', animal),
+  });
+  const result = summary();
+  if (task.type === 'search') {
+    result.keywords = Object.fromEntries(Object.entries(task.keywords).map(([word, animal]) => [word, summary(animal)]));
+  }
+  return result;
+}
+
 export async function engage(app, state, day, task, draftComment = generateComment) {
   const job = jobName(task.id);
   let phase = state.phase(day, job) ?? state.phase(day, job, task.actions.like ? 'like' : 'comment');
@@ -170,24 +182,61 @@ export async function engage(app, state, day, task, draftComment = generateComme
       phase = state.phase(day, job, kind === 'like' && task.actions.comment ? 'comment' : 'done');
     }
   }
-  const summary = (animal) => ({
-    like: state.count(day, job, 'like', animal), comment: state.count(day, job, 'comment', animal),
-  });
-  const result = { id: task.id, desc: task.desc, job, day, ...summary() };
-  if (searching) result.keywords = Object.fromEntries(sources.map(([word, animal]) => [word, summary(animal)]));
-  return result;
+  return { id: task.id, desc: task.desc, job, day, ...engagementProgress(state, day, task) };
+}
+
+function engagementWindow(state, task, now, since) {
+  const { day, start } = scheduledSlot(now, task.starttime);
+  const phase = state.phase(day, jobName(task.id));
+  const window = phase ? task.runWindowMinutes : task.startWindowMinutes;
+  const due = day >= since && phase !== 'done' && now < start + window * 60_000;
+  return { day, phase, due, deadline: start + task.runWindowMinutes * 60_000 };
 }
 
 export function dueEngagement(state, schedule, now, since = '') {
   for (const task of schedule) {
     if (task.type === 'publish') continue;
-    const { day, start } = scheduledSlot(now, task.starttime);
-    const phase = state.phase(day, jobName(task.id));
-    const window = phase ? task.runWindowMinutes : task.startWindowMinutes;
-    if (day >= since && phase !== 'done' && now < start + window * 60_000) {
-      return { task, day, deadline: start + task.runWindowMinutes * 60_000 };
-    }
+    const { day, due, deadline } = engagementWindow(state, task, now, since);
+    if (due) return { task, day, deadline };
   }
+}
+
+export function scheduleStatus(state, config, now = new Date()) {
+  const { day, time } = clock(now);
+  const since = state.setting('schedule_started') ?? day;
+  const pending = state.pendingPublish();
+  const tasks = config.schedule.map((task) => {
+    const job = jobName(task.id);
+    if (task.type === 'publish') {
+      const slot = scheduledSlot(now, task.starttime);
+      const due = slot.day >= since && state.phase(slot.day, job) !== 'done'
+        && state.action('publish', slot.day)?.status !== 'done';
+      const runDay = pending?.day ?? (due ? slot.day : day);
+      const phase = state.phase(runDay, job) ?? null;
+      const actionStatus = state.action('publish', runDay)?.status ?? null;
+      let status = 'upcoming';
+      if (pending) status = 'pending-confirmation';
+      else if (phase === 'done' || actionStatus === 'done') status = 'done';
+      else if (due) status = 'due';
+      return { ...task, day: runDay, status, phase, actionStatus };
+    }
+
+    const window = engagementWindow(state, task, now, since);
+    const runDay = window.due ? window.day : day;
+    const phase = state.phase(runDay, job) ?? null;
+    let status = 'upcoming';
+    if (phase === 'done') status = 'done';
+    else if (window.due) status = phase ? 'resumable' : 'due';
+    else if (window.day === day) status = phase ? 'expired' : 'missed';
+    return { ...task, day: runDay, status, phase, progress: engagementProgress(state, runDay, task) };
+  });
+  return {
+    checkedAt: `${day} ${time}`,
+    timeZone: 'Asia/Shanghai',
+    checkIntervalSeconds: config.checkIntervalSeconds,
+    pendingPublish: pending ? { day: pending.day, title: pending.detail } : null,
+    tasks,
+  };
 }
 
 export async function tick(state, options, config, now = new Date()) {

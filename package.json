@@ -3,5 +3,10 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=24" },
-  "scripts": { "test": "node --test" }
+  "scripts": {
+    "schedule:start": "node cli.mjs schedule-start",
+    "schedule:check": "node cli.mjs schedule-check",
+    "schedule:stop": "node cli.mjs schedule-stop",
+    "test": "node --test"
+  }
 }

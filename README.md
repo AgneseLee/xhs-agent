@@ -50,6 +50,7 @@ npm test
 | 时间 | 操作 |
 | --- | --- |
 | 12:00 | 搜兔子、鸭子。筛选超过 100 赞的帖子，先各点赞 5 篇，再各评论另外 5 篇。某一类不足时按实际完成数记录。 |
+| 14:00 | 首页先点赞 10 篇动物帖，再评论另外 10 篇。 |
 | 18:00 | 首页先点赞 10 篇动物帖，再评论另外 10 篇。 |
 | 18:10 | 比较草稿箱时间，发最老的一条。错过多天时，只处理最近到期的一次。 |
 
@@ -63,10 +64,12 @@ npm test
 
 ## 启用 macOS 定时任务
 
-从项目目录运行启动脚本。它会生成并校验 plist，再加载服务。加载后会立即检查是否有到期任务，之后默认每 30 秒检查一次。修改 `checkIntervalSeconds` 后，先停用服务，再运行启动脚本。
+从项目目录运行 `npm run schedule:start`。它会生成并校验 plist，再加载服务。加载后会立即检查是否有到期任务，之后默认每 30 秒检查一次。修改 `checkIntervalSeconds` 后，先停止再启动服务。
 
 ```sh
-./start-schedule.sh
+npm run schedule:start
+npm run schedule:check
+npm run schedule:stop
 ```
 
-`node cli.mjs status` 查看 SQLite 中的任务和操作状态。定时日志在 `.xhs/schedule.log` 和 `.xhs/schedule.err.log`。停用时运行 `launchctl bootout "gui/$UID/local.xhs-agent"`。
+`npm run schedule:check` 查看 launchd 服务、每项任务的北京时间、阶段和进度，包含到期、错过窗口及发布待确认的状态。`npm run schedule:stop` 停用服务并保留配置和历史。定时日志在 `.xhs/schedule.log` 和 `.xhs/schedule.err.log`。`node cli.mjs status` 可查看当天的操作明细。

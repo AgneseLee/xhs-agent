@@ -10,7 +10,10 @@
         "兔子": "rabbit",
         "鸭子": "duck"
       },
-      "actions": { "like": 5, "comment": 5 },
+      "actions": {
+        "like": 5,
+        "comment": 5
+      },
       "minLikes": 101,
       "maxPages": 12,
       "startWindowMinutes": 10,
@@ -21,7 +24,10 @@
       "starttime": "18:00",
       "desc": "首页动物帖点赞 10 条、评论 10 条",
       "type": "home",
-      "actions": { "like": 10, "comment": 10 },
+      "actions": {
+        "like": 10,
+        "comment": 10
+      },
       "minLikes": 0,
       "maxPages": 30,
       "startWindowMinutes": 10,
@@ -33,6 +39,20 @@
       "desc": "发布最老的一条草稿",
       "type": "publish",
       "yieldBeforeSeconds": 30
+    },
+    {
+      "id": 4,
+      "starttime": "14:00",
+      "desc": "首页动物帖点赞 10 条、评论 10 条",
+      "type": "home",
+      "actions": {
+        "like": 10,
+        "comment": 10
+      },
+      "minLikes": 0,
+      "maxPages": 30,
+      "startWindowMinutes": 10,
+      "runWindowMinutes": 60
     }
   ]
 }
