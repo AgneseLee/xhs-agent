@@ -2,8 +2,9 @@
 import { delimiter, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { generateComment } from './comment-agent.mjs';
 import { act, likePosts, publish, tick, withApp } from './jobs.mjs';
-import { clock, commentFor, topic, validComment } from './rules.mjs';
+import { clock, validComment } from './rules.mjs';
 import { Busy, State } from './state.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -48,6 +49,7 @@ function schedulePlist() {
   };
   if (device.binary) env.XHS_AGENT_DEVICE = device.binary;
   if (device.serial) env.XHS_SERIAL = device.serial;
+  if (process.env.XHS_CODEX_BIN) env.XHS_CODEX_BIN = process.env.XHS_CODEX_BIN;
   const environment = Object.entries(env).map(([key, value]) => `    <key>${key}</key>${string(value)}`).join('\n');
   const args = [process.execPath, resolve(root, 'cli.mjs'), 'tick'].map(string).join('');
   console.log(`<?xml version="1.0" encoding="UTF-8"?>
@@ -126,10 +128,9 @@ async function comment(state, id, message) {
     if (!post) throw new Error('帖子已不在可扫描的结果中，请重新 search');
     const detail = await app.detail(post);
     if (!detail || detail.unsupported) throw new Error('无法核对帖子详情或操作控件');
-    const animal = topic(detail.text);
     const day = clock().day;
     if (!message && !state.action('comment', detail.id)) {
-      message = commentFor(animal, detail.text, state.commentTexts(day));
+      message = await generateComment(detail.text, state.commentTexts(day));
       if (!message) return { id, action: 'comment', status: 'skipped', reason: '没有合适的短评，可用 --text 指定' };
     }
     const done = await act(app, state, 'comment', detail, post, { day, job: 'manual', message });

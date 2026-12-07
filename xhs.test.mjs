@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { App, Screen, cards, historyContains, likesInProfile } from './app.mjs';
+import { generateComment } from './comment-agent.mjs';
 import { act, dueEngagement, engage, likePosts, publish } from './jobs.mjs';
-import { clock, commentFor, draftTime, latestPublish, likes, topic, validComment } from './rules.mjs';
+import { clock, draftTime, latestPublish, likes, topic, validComment } from './rules.mjs';
 import { Busy, State } from './state.mjs';
 
 function useState(t) {
@@ -39,36 +40,43 @@ test('like threshold and comments use conservative evidence', () => {
   assert.equal(likes('点赞'), null);
   assert.equal(topic('兔兔缩成一团'), 'rabbit');
   assert.equal(topic('今天的麻辣兔头'), null);
-  assert.equal(commentFor('rabbit', '兔兔缩成一团'), '好圆一颗兔球🥹');
-  assert.equal(commentFor('duck', '小鸭排队'), null);
   assert.equal(validComment('好'.repeat(19)), true);
   assert.equal(validComment('好'.repeat(20)), false);
 });
 
-test('automatic comments react to prose and avoid repeating text used today', () => {
-  const posts = ['标致小兔叽 每天亲一百下。', '妈妈我还不想起床。', '看到脸脾气如奶油般化开…', '一些小兔吃播合集🐰'];
-  const messages = posts.map((text) => commentFor('rabbit', text));
-  assert.equal(new Set(messages).size, posts.length);
-  assert.ok(messages.every(validComment));
-  assert.equal(commentFor('rabbit', '兔兔 #小兔吃播'), null);
-  assert.equal(commentFor('rabbit', '兔子吃饭这样正常吗？'), null);
-  assert.equal(commentFor('rabbit', '小兔吃播', new Set([messages[3]])), '点进来陪兔兔吃饭');
-  assert.equal(commentFor('rabbit', '小兔吃播', new Set([messages[3], '点进来陪兔兔吃饭'])), null);
-});
-
-test('playful comments use an actual detail and stay below twenty characters', () => {
-  const examples = [
-    ['rabbit', '小兔生气了，给什么丢什么', '礼物全退，兔总只接受书面道歉'],
-    ['duck', '鸭子睡觉也是单腿站立呀', '单腿站着还能睡这么稳哈哈'],
-    ['cat', '小猫去剃到只剩头尾巴和雪地靴', '毛衣脱了，雪地靴是最后的倔强'],
-    [null, '灌汤臭豆腐会爆汤汁。\n最爱阿姨腌的酸萝卜。', '豆腐负责爆汁，酸萝卜负责续碗'],
-  ];
-  for (const [animal, text, expected] of examples) {
-    assert.equal(commentFor(animal, text), expected);
-    assert.ok(validComment(expected));
-  }
-  assert.equal(commentFor('rabbit', '小兔今天的日常'), null);
-  assert.equal(commentFor(null, '今天吃了臭豆腐'), null);
+test('the comment agent receives actual prose and its output is checked before use', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'xhs-comment-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const binary = join(dir, 'fake-codex.mjs');
+  const expected = '单腿站着睡觉，鸭师傅稳得很';
+  writeFileSync(binary, [
+    '#!' + process.execPath,
+    "import assert from 'node:assert/strict';",
+    "import {readFileSync} from 'node:fs';",
+    "const args = process.argv.slice(2);",
+    "assert.equal(args[0], 'exec');",
+    "assert.equal(args[args.indexOf('--model') + 1], 'gpt-6.1-sol');",
+    "assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');",
+    "const schema = JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));",
+    "assert.deepEqual(schema.required, ['comment', 'evidence']);",
+    "const { post, used } = JSON.parse(readFileSync(0, 'utf8'));",
+    "assert.ok(Array.isArray(used));",
+    "assert.ok(!post.includes('#'));",
+    "if (post.includes('只返回空值')) console.log(JSON.stringify({comment: null, evidence: null}));",
+    "else if (post.includes('故意乱码')) console.log('garbled');",
+    "else console.log(JSON.stringify({ comment: post.includes('超字数') ? '字'.repeat(20) : "
+      + JSON.stringify(expected) + ", evidence: '鸭子单腿站着睡觉' }));",
+  ].join('\n'), { mode: 0o700 });
+  const text = '鸭子单腿站着睡觉 #可爱小鸭';
+  assert.equal(await generateComment(text, new Set(), { binary }), expected);
+  assert.equal(await generateComment(text, new Set([expected]), { binary }), null);
+  assert.equal(await generateComment('鸭子下水游泳', new Set(), { binary }), null);
+  assert.equal(await generateComment(text + '\n超字数', new Set(), { binary }), null);
+  assert.equal(await generateComment('只返回空值', new Set(), { binary }), null);
+  assert.equal(await generateComment('故意乱码', new Set(), { binary }), null);
+  assert.equal(await generateComment('#只是标签', new Set(), { binary: 'unused' }), null);
+  assert.equal(await generateComment('兔子不吃不喝怎么办', new Set(), { binary: 'unused' }), null);
+  await assert.rejects(generateComment(text, new Set(), { binary: join(dir, 'missing') }), /找不到 Codex CLI/);
 });
 
 test('home accessibility card binds the author, title, and count within one card', () => {
@@ -409,6 +417,19 @@ test('an ambiguous send checks history without pressing again', async () => {
   assert.equal(checks, 1);
 });
 
+test('comment preparation stops if the post changes while drafting', async () => {
+  const app = new App();
+  const post = { author: '作者', title: '原来的帖子' };
+  const screen = new Screen({ refsGeneration: 1, nodes: [
+    { index: 1, kind: 'text', label: '另一篇帖子' },
+    { index: 2, kind: 'text', label: post.author },
+    { index: 3, kind: 'text', label: '说点什么…', ref: 'entry', hittable: true },
+  ].map((node) => ({ ...node, bundleId: 'com.xingin.xhs' })) });
+  app.snapshot = async () => screen;
+  app.press = async () => assert.fail('must not open the wrong comment composer');
+  await assert.rejects(app.prepareComment({ id: 'original' }, '测试评论', post), /同一帖子/);
+});
+
 test('a send missing from history stays pending without a second search or send', async (t) => {
   const { state } = useState(t);
   t.after(() => state.close());
@@ -500,7 +521,7 @@ test('noon likes and comments have separate five-post budgets for each keyword',
         id: `${word}${index}`, title: word + cues[index % cues.length], author: '示例作者', source: word, likes: 101,
       }));
     },
-    async detail(post) { return { id: post.id, text: post.title }; },
+    async detail(post) { return { id: post.id, text: post.id + '\n' + post.title }; },
     async backTo() {},
     likeCount() { return 101; },
     sendLike(detail, commit) { return commit(() => sent.push(['like', detail.id])); },
@@ -510,11 +531,13 @@ test('noon likes and comments have separate five-post budgets for each keyword',
       return new Set(posts.map((post) => post.id));
     },
     async sendComment(detail, post, message, commit) {
+      assert.equal(message, '短评' + detail.id);
       await commit(() => sent.push(['comment', detail.id]));
       return true;
     },
   };
-  const result = await engage(app, state, '2026-12-05', 'search');
+  const draftComment = async (text) => '短评' + text.split('\n')[0];
+  const result = await engage(app, state, '2026-12-05', 'search', draftComment);
   assert.equal(result.keywords.兔子.like.done, 5);
   assert.equal(result.keywords.鸭子.like.done, 5);
   assert.equal(result.keywords.兔子.comment.done, 3);

@@ -435,10 +435,12 @@ export class App {
     return detail.videoLikeCount ?? likes(label(detail.toggle).replace(/^(?:点赞|已点赞|取消点赞)\s*/u, ''));
   }
 
-  async prepareComment(detail, message) {
-    const entry = detail.screen.nodes.find(composer);
+  async prepareComment(detail, message, post) {
+    const current = this.readDetail(await this.snapshot(), post);
+    if (current.id !== detail.id) throw new Error('评论前无法确认仍在同一帖子');
+    const entry = current.screen.nodes.find(composer);
     if (!entry) throw new Error('找不到评论入口');
-    if (entry.hittable) await this.press(detail.screen, entry);
+    if (entry.hittable) await this.press(current.screen, entry);
     else await this.run('press', `label=${JSON.stringify(label(entry))}`, '--settle');
     const screen = await this.snapshot();
     const field = screen.one((node) => node.editable, '评论输入框');
@@ -495,7 +497,7 @@ export class App {
 
   async sendComment(detail, post, message, commit) {
     if (!detail.screen.nodes.some(composer)) return false;
-    let send = await this.prepareComment(detail, message);
+    let send = await this.prepareComment(detail, message, post);
     await commit(async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {

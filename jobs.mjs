@@ -1,4 +1,5 @@
-import { clock, commentFor, latestPublish, topic } from './rules.mjs';
+import { generateComment } from './comment-agent.mjs';
+import { clock, latestPublish, topic } from './rules.mjs';
 import { App } from './app.mjs';
 
 const QUOTA = 10;
@@ -107,7 +108,7 @@ export async function likePosts(app, state, targets, day) {
   return { requested: targets.length, confirmed: verified.size, actions };
 }
 
-async function pass(app, state, { day, job, kind, source, quotaTopic, limit, pages }) {
+async function pass(app, state, { day, job, kind, source, quotaTopic, limit, pages, draftComment }) {
   const visited = new Set();
   const home = source === 'home';
   const atLimit = () => state.count(day, job, kind, quotaTopic).total >= limit;
@@ -128,7 +129,7 @@ async function pass(app, state, { day, job, kind, source, quotaTopic, limit, pag
           const popular = home || (app.likeCount(detail) ?? post.likes) >= 101;
           const allowed = home ? animal && (animal !== 'cat' || state.catCount(day) < 2) : animal === quotaTopic;
           const message = kind === 'comment' && popular && allowed
-            ? commentFor(animal, detail.text, state.commentTexts(day)) : undefined;
+            ? await draftComment(detail.text, state.commentTexts(day)) : undefined;
           if (popular && allowed && (kind === 'like' || message)) {
             const done = await act(app, state, kind, detail, post, {
               day, job, animal, message,
@@ -144,7 +145,7 @@ async function pass(app, state, { day, job, kind, source, quotaTopic, limit, pag
   }
 }
 
-export async function engage(app, state, day, job) {
+export async function engage(app, state, day, job, draftComment = generateComment) {
   let phase = state.phase(day, job) ?? state.phase(day, job, 'like');
   const searching = job === 'search';
   const sources = searching ? SEARCH_TOPICS : [['home', null]];
@@ -158,7 +159,7 @@ export async function engage(app, state, day, job) {
     for (const [source, quotaTopic] of sources) {
       await pass(app, state, {
         day, job, kind, source, quotaTopic, limit: searching ? 5 : QUOTA,
-        pages: searching ? 12 : 30,
+        pages: searching ? 12 : 30, draftComment,
       });
     }
     if (kind === 'like') {

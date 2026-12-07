@@ -4,6 +4,8 @@
 
 涉及手机的命令会先通过 ADB 检查屏幕状态。手机息屏时，CLI 会先唤醒并确认手机已醒，再打开小红书或读取现有会话的界面。
 
+自动评论使用 GPT-6.1 Sol，需要已登录的 Codex CLI。默认从 PATH 查找 `codex`，也可用 `XHS_CODEX_BIN` 指定可执行文件的绝对路径。macOS 上，生成器会读取系统的 HTTPS 代理，也支持通过 `HTTPS_PROXY` 显式指定。
+
 ```sh
 node cli.mjs search 兔子 鸭子 --min-likes 101 --limit 5
 node cli.mjs search --home --limit 10
@@ -15,7 +17,7 @@ node cli.mjs status
 npm test
 ```
 
-`search` 返回可传给 `like` 和 `comment` 的 ID。ID 由帖子标题和作者生成。推荐流变化后可能要重新搜索。两个互动命令会执行操作。手动和定时的自动评论都从标题和可读正文里找具体细节，按匹配到的情节选有梗的短评。内容不足、求助类或当天已经用过同一句时会跳过。评论须为一行且少于 20 字，含标点和表情。也可以用 `--text` 指定评论。`publish` 只预览当前最老的草稿，`publish --apply` 发布并占用当日的发布名额。
+`search` 返回可传给 `like` 和 `comment` 的 ID。ID 由帖子标题和作者生成。推荐流变化后可能要重新搜索。两个互动命令会执行操作。手动和定时的自动评论都把标题和可读正文交给 `codex exec`，实时写一句有梗的短评。CLI 核对评论引用的正文片段和当天的重复记录。内容不足、求助类、生成超时或输出校验失败时会跳过。评论须为一行且少于 20 字，含标点和表情。使用 `--text` 时直接校验并发送指定评论。`publish` 只预览当前最老的草稿，`publish --apply` 发布并占用当日的发布名额。
 
 多个搜索词会逐个搜索，`--limit` 按词计算。JSON 结果中的 `source` 标明关键词，进度和每个词的结果数写入标准错误。
 搜索后保留手机上的结果页。紧接着运行同一结果页的 `comment` 或 `like` 时，CLI 直接在这页找帖子。
@@ -44,7 +46,7 @@ npm test
 
 ```sh
 mkdir -p ~/Library/LaunchAgents
-node cli.mjs schedule-plist > ~/Library/LaunchAgents/local.xhs-agent.plist
+XHS_CODEX_BIN="$(command -v codex)" node cli.mjs schedule-plist > ~/Library/LaunchAgents/local.xhs-agent.plist
 plutil -lint ~/Library/LaunchAgents/local.xhs-agent.plist
 launchctl bootstrap "gui/$UID" ~/Library/LaunchAgents/local.xhs-agent.plist
 ```
