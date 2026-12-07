@@ -56,6 +56,21 @@ test('automatic comments react to prose and avoid repeating text used today', ()
   assert.equal(commentFor('rabbit', '小兔吃播', new Set([messages[3], '点进来陪兔兔吃饭'])), null);
 });
 
+test('playful comments use an actual detail and stay below twenty characters', () => {
+  const examples = [
+    ['rabbit', '小兔生气了，给什么丢什么', '礼物全退，兔总只接受书面道歉'],
+    ['duck', '鸭子睡觉也是单腿站立呀', '单腿站着还能睡这么稳哈哈'],
+    ['cat', '小猫去剃到只剩头尾巴和雪地靴', '毛衣脱了，雪地靴是最后的倔强'],
+    [null, '灌汤臭豆腐会爆汤汁。\n最爱阿姨腌的酸萝卜。', '豆腐负责爆汁，酸萝卜负责续碗'],
+  ];
+  for (const [animal, text, expected] of examples) {
+    assert.equal(commentFor(animal, text), expected);
+    assert.ok(validComment(expected));
+  }
+  assert.equal(commentFor('rabbit', '小兔今天的日常'), null);
+  assert.equal(commentFor(null, '今天吃了臭豆腐'), null);
+});
+
 test('home accessibility card binds the author, title, and count within one card', () => {
   const screen = new Screen({
     refsGeneration: 4,
@@ -255,14 +270,21 @@ test('compact 已点赞 labels never trigger another tap', async () => {
   assert.equal(await app.sendLike(detail, () => assert.fail('would remove an existing like')), false);
 });
 
-test('video likes use the heart group and respect the icon’s selected state', async () => {
-  const makeScreen = (nodes) => new Screen({
-    refsGeneration: 1,
+test('video likes wait fifteen seconds and recheck the post and heart before tapping', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const makeScreen = (nodes, refsGeneration = 1) => new Screen({
+    refsGeneration,
     nodes: nodes.map((node) => ({ ...node, bundleId: 'com.xingin.xhs', ref: `e${node.index}` })),
   });
   const list = makeScreen([{ index: 1, kind: 'group', label: '视频 可爱的侏儒兔 来自小兔芋圆 17赞' }]);
   const [post] = cards(list, 'home');
-  for (const [selected, hasSeekBar] of [[false, true], [true, true], [false, false]]) {
+  for (const { selected = false, hasSeekBar = true, laterSelected = selected, laterTitle = post.title, expected = false } of [
+    { expected: true },
+    { selected: true },
+    { hasSeekBar: false },
+    { laterSelected: true },
+    { laterTitle: '另一只小兔的帖子' },
+  ]) {
     const detailScreen = makeScreen([
       { index: 1, kind: 'text', label: post.title },
       { index: 2, kind: 'text', label: post.author },
@@ -275,15 +297,30 @@ test('video likes use the heart group and respect the icon’s selected state', 
       { index: 9, parentIndex: 5, kind: 'button', label: '收藏2' },
       { index: 10, parentIndex: 5, kind: 'button', label: '评论 1' },
     ]);
+    const fresh = makeScreen(detailScreen.nodes.map((node) => {
+      if (node.index === 1) return { ...node, label: laterTitle };
+      if (node.index === 7) return { ...node, selected: laterSelected };
+      return node;
+    }), 2);
     const app = new App();
-    const screens = [list, detailScreen];
+    const screens = [list, detailScreen, fresh];
     const pressed = [];
     app.snapshot = async () => screens.shift();
     app.press = async (screen, node) => pressed.push(screen.ref(node));
     const detail = await app.detail(post);
     assert.equal(app.likeCount(detail), hasSeekBar ? (selected ? 18 : 17) : null);
-    assert.equal(await app.sendLike(detail, (send) => send()), hasSeekBar && !selected);
-    assert.deepEqual(pressed, hasSeekBar && !selected ? ['@e1~s1', '@e6~s1'] : ['@e1~s1']);
+    let committed = false;
+    const result = app.sendLike(detail, (send) => {
+      committed = true;
+      return send();
+    }, post);
+    t.mock.timers.tick(14_999);
+    await Promise.resolve();
+    assert.equal(committed, false);
+    assert.equal(screens.length, 1);
+    t.mock.timers.tick(1);
+    assert.equal(await result, expected);
+    assert.deepEqual(pressed, expected ? ['@e1~s1', '@e6~s2'] : ['@e1~s1']);
   }
 });
 

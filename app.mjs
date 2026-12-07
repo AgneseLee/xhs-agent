@@ -5,6 +5,7 @@ import { draftTime, likes, normalize, postId } from './rules.mjs';
 
 const exec = promisify(execFile);
 const APP = 'com.xingin.xhs';
+const LIKE_VIEW_MS = 15_000;
 const label = (node) => node.label?.trim() ?? '';
 const exact = (value) => (node) => label(node) === value;
 const isTab = (value) => (node) => node.kind === 'group' && exact(value)(node);
@@ -372,7 +373,10 @@ export class App {
     } else {
       await this.press(screen, matches[0].node);
     }
-    const detail = await this.snapshot();
+    return this.readDetail(await this.snapshot(), post);
+  }
+
+  readDetail(detail, post) {
     const labeledToggle = detail.nodes.find(likeControl);
     const video = labeledToggle ? null : videoLike(detail);
     const toggle = labeledToggle ?? video?.toggle;
@@ -392,9 +396,12 @@ export class App {
     return { screen: detail, toggle, videoLikeCount: video?.count, id: postId(post.author, body), text };
   }
 
-  async sendLike(detail, commit) {
+  async sendLike(detail, commit, post) {
     if (!detail.toggle || liked(detail.toggle)) return false;
-    await commit(() => this.press(detail.screen, detail.toggle));
+    await new Promise((resolve) => setTimeout(resolve, LIKE_VIEW_MS));
+    const current = this.readDetail(await this.snapshot(), post);
+    if (current.id !== detail.id || !current.toggle || liked(current.toggle)) return false;
+    await commit(() => this.press(current.screen, current.toggle));
     return true;
   }
 

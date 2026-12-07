@@ -70,7 +70,7 @@ export async function act(app, state, kind, detail, post, { day, job, animal, me
       app.checkpoint = checkpoint;
     }
   };
-  return kind === 'like' ? app.sendLike(detail, commit) : app.sendComment(detail, post, message, commit);
+  return kind === 'like' ? app.sendLike(detail, commit, post) : app.sendComment(detail, post, message, commit);
 }
 
 export async function likePosts(app, state, targets, day) {

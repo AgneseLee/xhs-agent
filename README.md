@@ -9,18 +9,18 @@ node cli.mjs search 兔子 鸭子 --min-likes 101 --limit 5
 node cli.mjs search --home --limit 10
 node cli.mjs like ID1 ID2 ID3
 node cli.mjs comment <id>
-node cli.mjs comment <id> --text '好可爱！'
+node cli.mjs comment <id> --text '礼物全退，兔总只接受书面道歉'
 node cli.mjs publish
 node cli.mjs status
 npm test
 ```
 
-`search` 返回可传给 `like` 和 `comment` 的 ID。ID 由帖子标题和作者生成。推荐流变化后可能要重新搜索。两个互动命令会执行操作。`comment <id>` 根据标题和可读正文里的具体细节生成短评，跳过内容不足的帖子，避免当天重复用同一句。也可用 `--text` 指定少于 20 字的评论。`publish` 只预览当前最老的草稿，`publish --apply` 发布并占用当日的发布名额。
+`search` 返回可传给 `like` 和 `comment` 的 ID。ID 由帖子标题和作者生成。推荐流变化后可能要重新搜索。两个互动命令会执行操作。手动和定时的自动评论都从标题和可读正文里找具体细节，按匹配到的情节选有梗的短评。内容不足、求助类或当天已经用过同一句时会跳过。评论须为一行且少于 20 字，含标点和表情。也可以用 `--text` 指定评论。`publish` 只预览当前最老的草稿，`publish --apply` 发布并占用当日的发布名额。
 
 多个搜索词会逐个搜索，`--limit` 按词计算。JSON 结果中的 `source` 标明关键词，进度和每个词的结果数写入标准错误。
 搜索后保留手机上的结果页。紧接着运行同一结果页的 `comment` 或 `like` 时，CLI 直接在这页找帖子。
 
-批量点赞逐篇进入详情执行，两篇之间返回列表。处理完后到「我 → 赞过」下拉刷新，用标题和作者核对目标帖子。输出的 `confirmed` 是个人主页上已核对的条数，之前已点赞的帖子会标为 `already-liked`。未核实的点击保留为 `pending`，不会再次点击。
+手动和定时点赞都先进入帖子详情，停留至少 15 秒，再重新核对帖子和点赞按钮。确认仍是同一帖子且尚未点赞时才点击。批量点赞在两篇之间返回列表，处理完后到「我 → 赞过」下拉刷新，用标题和作者核对目标帖子。输出的 `confirmed` 是个人主页上已核对的条数，之前已点赞的帖子会标为 `already-liked`。未核实的点击保留为 `pending`，不会再次点击。
 
 ## 北京时间
 
