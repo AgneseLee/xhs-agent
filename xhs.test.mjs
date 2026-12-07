@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { App, Screen, cards, historyContains, likesInProfile } from './app.mjs';
 import { generateComment } from './comment-agent.mjs';
-import { act, dueEngagement, engage, likePosts, publish } from './jobs.mjs';
-import { clock, draftTime, latestPublish, likes, topic, validComment } from './rules.mjs';
+import { loadConfig } from './config.mjs';
+import { act, dueEngagement, engage, likePosts, publish, tick } from './jobs.mjs';
+import { clock, draftTime, likes, scheduledSlot, topic, validComment } from './rules.mjs';
 import { Busy, State } from './state.mjs';
 
 function useState(t) {
@@ -19,8 +20,8 @@ test('18:10 Beijing cutoff selects a single most recent publish slot after downt
   const before = new Date('2026-12-05T10:09:59Z');
   const after = new Date('2026-12-05T10:10:00Z');
   assert.deepEqual(clock(before), { day: '2026-12-05', time: '18:09:59' });
-  assert.equal(latestPublish(before), '2026-12-04');
-  assert.equal(latestPublish(after), '2026-12-05');
+  assert.equal(scheduledSlot(before, '18:10').day, '2026-12-04');
+  assert.equal(scheduledSlot(after, '18:10').day, '2026-12-05');
 });
 
 test('draft timestamps sort across days and the new year', () => {
@@ -469,7 +470,7 @@ test('unverified publication blocks further taps until resolved', async (t) => {
     }),
   };
   const now = new Date('2026-12-05T10:11:00Z');
-  const slot = latestPublish(now);
+  const slot = '2026-12-05';
   assert.equal((await publish(app, state, slot, now, false)).status, 'preview');
   assert.equal(taps, 0);
   await assert.rejects(publish(app, state, slot, now, true), /lost confirmation/);
@@ -501,12 +502,14 @@ test('engagement can resume after its start window and honors completed phases',
   const { state } = useState(t);
   t.after(() => state.close());
   const day = '2026-12-05';
-  assert.equal(dueEngagement(state, day, '18:00:00').job, 'home');
-  assert.equal(dueEngagement(state, day, '18:11:00'), undefined);
+  const schedule = [{ id: 2, type: 'home', starttime: '18:00', startWindowMinutes: 10, runWindowMinutes: 60 }];
+  const dueAt = (time) => dueEngagement(state, schedule, new Date(`${day}T${time}+08:00`));
+  assert.equal(dueAt('18:00:00').task.id, 2);
+  assert.equal(dueAt('18:11:00'), undefined);
   state.phase(day, 'home', 'comment');
-  assert.equal(dueEngagement(state, day, '18:11:00').job, 'home');
+  assert.equal(dueAt('18:11:00').task.id, 2);
   state.phase(day, 'home', 'done');
-  assert.equal(dueEngagement(state, day, '18:11:00'), undefined);
+  assert.equal(dueAt('18:11:00'), undefined);
 });
 
 test('noon likes and comments have separate five-post budgets for each keyword', async (t) => {
@@ -537,11 +540,100 @@ test('noon likes and comments have separate five-post budgets for each keyword',
     },
   };
   const draftComment = async (text) => '短评' + text.split('\n')[0];
-  const result = await engage(app, state, '2026-12-05', 'search', draftComment);
+  const task = {
+    id: 1, type: 'search', desc: '搜索兔子和鸭子', keywords: { 兔子: 'rabbit', 鸭子: 'duck' },
+    actions: { like: 5, comment: 5 }, minLikes: 101, maxPages: 12,
+  };
+  const result = await engage(app, state, '2026-12-05', task, draftComment);
   assert.equal(result.keywords.兔子.like.done, 5);
   assert.equal(result.keywords.鸭子.like.done, 5);
   assert.equal(result.keywords.兔子.comment.done, 3);
   assert.equal(result.keywords.鸭子.comment.done, 5);
   assert.ok(sent.slice(0, 10).every(([kind]) => kind === 'like'));
   assert.equal(new Set(sent.map(([, id]) => id)).size, sent.length);
+});
+
+test('home can like more than two cat posts within its configured quota', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const day = '2026-12-05';
+  const posts = Array.from({ length: 4 }, (_, index) => ({
+    id: String(index), title: '猫猫日常' + index, author: '作者', source: 'home', likes: 0,
+  }));
+  const app = {
+    checkpoint() {},
+    async *pages() { yield posts; },
+    async detail(post) { return { id: post.id, text: post.title }; },
+    async backTo() {},
+    sendLike(detail, commit) { return commit(() => {}); },
+    async verifyLikes(pending) { return new Set(pending.map((post) => post.id)); },
+  };
+  const task = { id: 2, type: 'home', actions: { like: 3 }, minLikes: 0, maxPages: 1 };
+  const result = await engage(app, state, day, task);
+  assert.equal(result.like.done, 3);
+  assert.equal(state.count(day, 'home', 'like', 'cat').done, 3);
+  assert.equal(state.action('like', posts[3].id), undefined);
+});
+
+test('an edited schedule can search one keyword and run comments only', async (t) => {
+  const { dir, state } = useState(t);
+  t.after(() => state.close());
+  const file = join(dir, 'config.json');
+  const day = '2026-12-05';
+  const entry = {
+    id: 4, starttime: '13:30', desc: '搜索兔子并评论10条帖子', type: 'search',
+    keywords: { 兔子: 'rabbit' }, actions: { comment: 10 }, minLikes: 0, maxPages: 3,
+    startWindowMinutes: 5, runWindowMinutes: 30,
+  };
+  writeFileSync(file, JSON.stringify({ checkIntervalSeconds: 15, schedule: [entry] }));
+  const config = loadConfig(file);
+  assert.equal(dueEngagement(state, config.schedule, new Date(`${day}T13:29:59+08:00`)), undefined);
+  const due = dueEngagement(state, config.schedule, new Date(`${day}T13:30:00+08:00`));
+  assert.equal(due.task.id, entry.id);
+
+  const posts = Array.from({ length: 11 }, (_, index) => ({
+    id: String(index), title: '兔兔日常' + index, author: '作者', source: '兔子', likes: 0,
+  }));
+  const app = {
+    checkpoint() {},
+    async *pages(word, maxPages) {
+      assert.equal(word, '兔子');
+      assert.equal(maxPages, 3);
+      yield posts;
+    },
+    async detail(post) { return { id: post.id, text: post.title }; },
+    async backTo() {},
+    async sendComment(detail, post, message, commit) {
+      await commit(() => assert.equal(message, post.title));
+      return true;
+    },
+  };
+  const result = await engage(app, state, due.day, due.task, async (text) => text);
+  assert.equal(result.comment.done, 10);
+  assert.equal(result.like.total, 0);
+  assert.equal(state.phase(day, '4'), 'done');
+  assert.equal(state.action('comment', posts[10].id), undefined);
+
+  writeFileSync(file, JSON.stringify({ checkIntervalSeconds: 15, schedule: [entry, { ...entry, starttime: '14:00' }] }));
+  assert.throws(() => loadConfig(file), /schedule\[1\]\.id.*唯一/);
+});
+
+test('tick yields only at the configured publication time and uses that slot for publishing', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const publication = { id: 3, starttime: '18:17', desc: '发布草稿', type: 'publish', yieldBeforeSeconds: 30 };
+  const engagement = { id: 2, type: 'home', starttime: '18:00', startWindowMinutes: 10, runWindowMinutes: 60 };
+  const config = { schedule: [engagement, publication] };
+  const day = '2026-12-05';
+  state.phase(day, 'home', 'comment');
+  const open = t.mock.method(App.prototype, 'open', async () => {});
+  t.mock.method(App.prototype, 'oldestDraft', async () => null);
+  assert.deepEqual(await tick(state, {}, config, new Date(`${day}T18:16:30+08:00`)), []);
+  assert.equal(open.mock.callCount(), 0);
+
+  state.phase(day, 'home', 'done');
+  const published = await tick(state, {}, config, new Date(`${day}T18:17:00+08:00`));
+  assert.deepEqual(published, [{ id: 3, desc: '发布草稿', slot: day, status: 'empty' }]);
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(state.phase(day, 'drafts'), 'done');
 });

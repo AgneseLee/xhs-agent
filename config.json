@@ -1,0 +1,38 @@
+{
+  "checkIntervalSeconds": 30,
+  "schedule": [
+    {
+      "id": 1,
+      "starttime": "12:00",
+      "desc": "搜索兔子和鸭子，每个主题点赞 5 条、评论 5 条",
+      "type": "search",
+      "keywords": {
+        "兔子": "rabbit",
+        "鸭子": "duck"
+      },
+      "actions": { "like": 5, "comment": 5 },
+      "minLikes": 101,
+      "maxPages": 12,
+      "startWindowMinutes": 10,
+      "runWindowMinutes": 60
+    },
+    {
+      "id": 2,
+      "starttime": "18:00",
+      "desc": "首页动物帖点赞 10 条、评论 10 条",
+      "type": "home",
+      "actions": { "like": 10, "comment": 10 },
+      "minLikes": 0,
+      "maxPages": 30,
+      "startWindowMinutes": 10,
+      "runWindowMinutes": 60
+    },
+    {
+      "id": 3,
+      "starttime": "18:10",
+      "desc": "发布最老的一条草稿",
+      "type": "publish",
+      "yieldBeforeSeconds": 30
+    }
+  ]
+}

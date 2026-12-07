@@ -9,9 +9,11 @@ export function clock(now = new Date()) {
   return { day, time };
 }
 
-export function latestPublish(now) {
-  const { day, time } = clock(now);
-  return time >= '18:10:00' ? day : clock(new Date(now.getTime() - 86_400_000)).day;
+export function scheduledSlot(now, starttime) {
+  const { day } = clock(now);
+  const today = Date.parse(`${day}T${starttime}:00+08:00`);
+  const start = now >= today ? today : today - 86_400_000;
+  return { day: start === today ? day : clock(new Date(start)).day, start };
 }
 
 export function normalize(value) {

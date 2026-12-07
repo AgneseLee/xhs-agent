@@ -91,10 +91,6 @@ export class State {
     return { done, pending, total: done + pending };
   }
 
-  catCount(day) {
-    return this.db.prepare("SELECT count(*) AS n FROM action WHERE day = ? AND topic = 'cat'").get(day).n;
-  }
-
   pendingActions(day, job, kind) {
     return this.db.prepare(`
       SELECT action.id, action.detail, target.title, target.author

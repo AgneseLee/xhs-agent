@@ -1,9 +1,9 @@
 import { generateComment } from './comment-agent.mjs';
-import { clock, latestPublish, topic } from './rules.mjs';
+import { clock, scheduledSlot, topic } from './rules.mjs';
 import { App } from './app.mjs';
 
-const QUOTA = 10;
-const SEARCH_TOPICS = [['兔子', 'rabbit'], ['鸭子', 'duck']];
+// Preserve the SQLite history for the three original jobs.
+const jobName = (id) => ({ 1: 'search', 2: 'home', 3: 'drafts' })[id] ?? String(id);
 export class YieldForPublish extends Error {}
 
 export async function withApp(options, work) {
@@ -27,7 +27,7 @@ export async function withApp(options, work) {
   }
 }
 
-export async function publish(app, state, id, now, apply) {
+export async function publish(app, state, id, now, apply, job = 'drafts') {
   const pending = state.pendingPublish();
   if (apply && pending) throw new Error(`发布 ${pending.id} 结果待确认，请先检查手机并运行 resolve-publish`);
   if (apply && state.attempted('publish', id)) return { slot: id, status: 'already-handled' };
@@ -36,7 +36,7 @@ export async function publish(app, state, id, now, apply) {
   const { title, date } = draft.row;
   if (!apply) return { slot: id, status: 'preview', title, date };
   await app.publish(draft, (send) =>
-    state.commit({ kind: 'publish', id, day: id, job: 'drafts', detail: title }, send));
+    state.commit({ kind: 'publish', id, day: id, job, detail: title }, send));
   return { slot: id, status: 'published', title, date };
 }
 
@@ -108,26 +108,24 @@ export async function likePosts(app, state, targets, day) {
   return { requested: targets.length, confirmed: verified.size, actions };
 }
 
-async function pass(app, state, { day, job, kind, source, quotaTopic, limit, pages, draftComment }) {
+async function pass(app, state, { day, job, kind, source, quotaTopic, limit, task, draftComment }) {
   const visited = new Set();
   const home = source === 'home';
   const atLimit = () => state.count(day, job, kind, quotaTopic).total >= limit;
   scan: while (!atLimit()) {
-    for await (const posts of app.pages(source, pages)) {
+    for await (const posts of app.pages(source, task.maxPages)) {
       for (const post of posts) {
         if (atLimit()) return;
         if (visited.has(post.id)) continue;
         visited.add(post.id);
-        const cardTopic = topic(post.title);
-        if (home && !cardTopic) continue;
-        if (!home && !(post.likes >= 101)) continue;
-        if (cardTopic === 'cat' && state.catCount(day) >= 2) continue;
+        if (home && !topic(post.title)) continue;
+        if (!(post.likes >= task.minLikes)) continue;
         const detail = await app.detail(post);
         if (!detail) continue;
         if (!detail.unsupported && !state.usedToday(day, detail.id)) {
           const animal = topic(detail.text);
-          const popular = home || (app.likeCount(detail) ?? post.likes) >= 101;
-          const allowed = home ? animal && (animal !== 'cat' || state.catCount(day) < 2) : animal === quotaTopic;
+          const popular = task.minLikes === 0 || (app.likeCount(detail) ?? post.likes) >= task.minLikes;
+          const allowed = home ? Boolean(animal) : animal === quotaTopic;
           const message = kind === 'comment' && popular && allowed
             ? await draftComment(detail.text, state.commentTexts(day)) : undefined;
           if (popular && allowed && (kind === 'like' || message)) {
@@ -145,10 +143,11 @@ async function pass(app, state, { day, job, kind, source, quotaTopic, limit, pag
   }
 }
 
-export async function engage(app, state, day, job, draftComment = generateComment) {
-  let phase = state.phase(day, job) ?? state.phase(day, job, 'like');
-  const searching = job === 'search';
-  const sources = searching ? SEARCH_TOPICS : [['home', null]];
+export async function engage(app, state, day, task, draftComment = generateComment) {
+  const job = jobName(task.id);
+  let phase = state.phase(day, job) ?? state.phase(day, job, task.actions.like ? 'like' : 'comment');
+  const searching = task.type === 'search';
+  const sources = searching ? Object.entries(task.keywords) : [['home', null]];
   for (const kind of ['like', 'comment']) {
     if (phase !== kind) continue;
     if (kind === 'comment') {
@@ -156,67 +155,81 @@ export async function engage(app, state, day, job, draftComment = generateCommen
         if (pending.title && await app.verifyComment(pending, pending.detail)) state.confirm('comment', pending.id);
       }
     }
-    for (const [source, quotaTopic] of sources) {
-      await pass(app, state, {
-        day, job, kind, source, quotaTopic, limit: searching ? 5 : QUOTA,
-        pages: searching ? 12 : 30, draftComment,
-      });
+    const limit = task.actions[kind];
+    if (limit) {
+      for (const [source, quotaTopic] of sources) {
+        await pass(app, state, { day, job, kind, source, quotaTopic, limit, task, draftComment });
+      }
     }
     if (kind === 'like') {
       const pending = state.pendingActions(day, job, 'like');
       const verified = await app.verifyLikes(pending.filter((post) => post.title && post.author));
       for (const id of verified) state.confirm('like', id);
-      if (!state.count(day, job, 'like').pending) phase = state.phase(day, job, 'comment');
-    } else if (!state.count(day, job, 'comment').pending) phase = state.phase(day, job, 'done');
+    }
+    if (!state.count(day, job, kind).pending) {
+      phase = state.phase(day, job, kind === 'like' && task.actions.comment ? 'comment' : 'done');
+    }
   }
   const summary = (animal) => ({
     like: state.count(day, job, 'like', animal), comment: state.count(day, job, 'comment', animal),
   });
-  const result = { job, day, ...summary() };
-  if (searching) result.keywords = Object.fromEntries(SEARCH_TOPICS.map(([word, animal]) => [word, summary(animal)]));
+  const result = { id: task.id, desc: task.desc, job, day, ...summary() };
+  if (searching) result.keywords = Object.fromEntries(sources.map(([word, animal]) => [word, summary(animal)]));
   return result;
 }
 
-export function dueEngagement(state, day, time) {
-  return [
-    { start: '12:00:00', end: '12:10:00', resumeUntil: '13:00:00', job: 'search' },
-    { start: '18:00:00', end: '18:10:00', resumeUntil: '19:00:00', job: 'home' },
-  ].find(({ start, end, resumeUntil, job }) => {
-    const phase = state.phase(day, job);
-    return phase !== 'done' && time >= start && time < (phase ? resumeUntil : end);
-  });
-}
-
-export async function tick(state, options, now = new Date()) {
-  const { day, time } = clock(now);
-  const since = state.setting('schedule_started', day);
-  const slot = latestPublish(now);
-  const output = [];
-  if (slot >= since && state.phase(slot, 'drafts') !== 'done') {
-    try {
-      output.push(await withApp(options, (app) => publish(app, state, slot, now, true)));
-      state.phase(slot, 'drafts', 'done');
-    } catch (error) {
-      // Dial or App errors before the tap leave the latest slot eligible for retry.
-      output.push({ job: 'drafts', slot, error: error.message });
+export function dueEngagement(state, schedule, now, since = '') {
+  for (const task of schedule) {
+    if (task.type === 'publish') continue;
+    const { day, start } = scheduledSlot(now, task.starttime);
+    const phase = state.phase(day, jobName(task.id));
+    const window = phase ? task.runWindowMinutes : task.startWindowMinutes;
+    if (day >= since && phase !== 'done' && now < start + window * 60_000) {
+      return { task, day, deadline: start + task.runWindowMinutes * 60_000 };
     }
   }
-  const due = dueEngagement(state, day, time);
-  if (!due) return output;
-  if (state.pendingPublish()?.day === day && state.phase(day, 'drafts') !== 'done') return output;
+}
+
+export async function tick(state, options, config, now = new Date()) {
+  const { day } = clock(now);
+  const since = state.setting('schedule_started', day);
+  const publication = config.schedule.find((task) => task.type === 'publish');
+  const output = [];
+  let pauseAt = Infinity;
+  if (publication) {
+    const slot = scheduledSlot(now, publication.starttime);
+    const job = jobName(publication.id);
+    const { id, desc } = publication;
+    if (slot.day >= since && state.phase(slot.day, job) !== 'done') {
+      try {
+        const result = await withApp(options, (app) => publish(app, state, slot.day, now, true, job));
+        output.push({ id, desc, ...result });
+        state.phase(slot.day, job, 'done');
+      } catch (error) {
+        output.push({ id, desc, job, slot: slot.day, error: error.message });
+      }
+    }
+    if (state.pendingPublish()?.day === day && state.phase(day, job) !== 'done') return output;
+    const nextPublicationAt = slot.start + 86_400_000;
+    const nextDay = clock(new Date(nextPublicationAt)).day;
+    if (publication.yieldBeforeSeconds && state.phase(nextDay, job) !== 'done') {
+      pauseAt = nextPublicationAt - publication.yieldBeforeSeconds * 1_000;
+    }
+  }
+  const due = dueEngagement(state, config.schedule, now, since);
+  if (!due || now >= pauseAt) return output;
+  const { id, desc } = due.task;
   try {
     const checkpoint = () => {
-      const current = clock();
-      if (due.job === 'home' && time < '18:09:30' && current.time >= '18:09:30'
-          && state.phase(day, 'drafts') !== 'done') throw new YieldForPublish();
-      if (current.day !== day || current.time >= due.resumeUntil) throw new YieldForPublish();
+      const current = Date.now();
+      if (current >= pauseAt || current >= due.deadline) throw new YieldForPublish();
     };
-    if (due.job === 'home' && time >= '18:09:30' && time < '18:10:00') return output;
-    output.push(await withApp({ ...options, checkpoint }, (app) => engage(app, state, day, due.job)));
+    output.push(await withApp({ ...options, checkpoint }, (app) => engage(app, state, due.day, due.task)));
   } catch (error) {
+    const job = jobName(id);
     output.push(error instanceof YieldForPublish
-      ? { job: due.job, status: 'paused' }
-      : { job: due.job, error: error.message });
+      ? { id, desc, job, status: 'paused' }
+      : { id, desc, job, error: error.message });
   }
   return output;
 }

@@ -24,12 +24,33 @@ npm test
 
 手动和定时点赞都先进入帖子详情，停留至少 15 秒，再重新核对帖子和点赞按钮。确认仍是同一帖子且尚未点赞时才点击。批量点赞在两篇之间返回列表，处理完后到「我 → 赞过」下拉刷新，用标题和作者核对目标帖子。输出的 `confirmed` 是个人主页上已核对的条数，之前已点赞的帖子会标为 `already-liked`。未核实的点击保留为 `pending`，不会再次点击。
 
-## 北京时间
+## 编辑定时任务
+
+编辑项目根目录的 [config.json](config.json)。`schedule` 是任务列表，每项都有唯一的数字 `id`、北京时间 `starttime`（`HH:MM`）、说明 `desc` 和任务类型 `type`（`search`、`home` 或 `publish`）。`desc` 会显示在任务日志中，执行内容由其余字段决定。
+
+例如，要让第 1 项在 12:00 搜索兔子并只评论 10 条，把该任务中对应的字段改为下面的值，其余字段继续使用同一条任务中的配置。
+
+```json
+{
+  "desc": "搜索兔子并评论10条帖子",
+  "keywords": { "兔子": "rabbit" },
+  "actions": { "comment": 10 }
+}
+```
+
+- `actions` 指定点赞和评论的数量。搜索任务按 `keywords` 对应的主题计数，首页任务按整个任务计数。搜索词可映射到 `rabbit`、`duck` 或 `cat`。
+- `minLikes` 和 `maxPages` 分别控制最低点赞数和扫描页数。
+- `startWindowMinutes` 是任务允许首次启动的时长，`runWindowMinutes` 是从 `starttime` 起算的续跑期限。互动时间重叠时，按列表顺序选择到期任务。
+- 每天可配置一个发布任务。`yieldBeforeSeconds` 指定在发布时间前多少秒暂停互动。
+
+调整已有任务时保留 `id`，当天的进度和次数会继续使用。新增任务用新的 `id`，删除条目可停用对应任务。每次 `tick` 都会重新读取配置。可用 `node cli.mjs schedule-plist > /dev/null` 先检查配置。
+
+### 默认任务（北京时间）
 
 | 时间 | 操作 |
 | --- | --- |
 | 12:00 | 搜兔子、鸭子。筛选超过 100 赞的帖子，先各点赞 5 篇，再各评论另外 5 篇。某一类不足时按实际完成数记录。 |
-| 18:00 | 首页先点赞 10 篇，再评论另外 10 篇。兔鸭优先，猫帖全天最多 2 篇。 |
+| 18:00 | 首页先点赞 10 篇动物帖，再评论另外 10 篇。 |
 | 18:10 | 比较草稿箱时间，发最老的一条。错过多天时，只处理最近到期的一次。 |
 
 设备任务串行。18:00 任务在发布前让出手机，发布后从 SQLite 中记录的阶段继续。互动有 10 分钟启动窗口，已开始的任务在当轮一小时内续跑。候选不足时记录实际数。视频底栏的爱心没有「点赞」标签时，CLI 会根据播放器、收藏和评论控件识别爱心，并读取图标的选中状态。
@@ -42,13 +63,10 @@ npm test
 
 ## 启用 macOS 定时任务
 
-从项目目录运行以下命令。加载后会每 30 秒检查一次，包含 Mac 唤醒和手机重连后的发布补跑。
+从项目目录运行启动脚本。它会生成并校验 plist，再加载服务。加载后会立即检查是否有到期任务，之后默认每 30 秒检查一次。修改 `checkIntervalSeconds` 后，先停用服务，再运行启动脚本。
 
 ```sh
-mkdir -p ~/Library/LaunchAgents
-XHS_CODEX_BIN="$(command -v codex)" node cli.mjs schedule-plist > ~/Library/LaunchAgents/local.xhs-agent.plist
-plutil -lint ~/Library/LaunchAgents/local.xhs-agent.plist
-launchctl bootstrap "gui/$UID" ~/Library/LaunchAgents/local.xhs-agent.plist
+./start-schedule.sh
 ```
 
 `node cli.mjs status` 查看 SQLite 中的任务和操作状态。定时日志在 `.xhs/schedule.log` 和 `.xhs/schedule.err.log`。停用时运行 `launchctl bootout "gui/$UID/local.xhs-agent"`。

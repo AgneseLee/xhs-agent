@@ -3,6 +3,7 @@ import { delimiter, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { generateComment } from './comment-agent.mjs';
+import { loadConfig } from './config.mjs';
 import { act, likePosts, publish, tick, withApp } from './jobs.mjs';
 import { clock, validComment } from './rules.mjs';
 import { Busy, State } from './state.mjs';
@@ -40,7 +41,7 @@ function output(value) {
   console.log(JSON.stringify(value, null, 2));
 }
 
-function schedulePlist() {
+function schedulePlist({ checkIntervalSeconds }) {
   const xml = (value) => value.replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char]);
   const string = (value) => `<string>${xml(value)}</string>`;
   const env = {
@@ -64,7 +65,7 @@ function schedulePlist() {
 ${environment}
   </dict>
   <key>RunAtLoad</key><true/>
-  <key>StartInterval</key><integer>30</integer>
+  <key>StartInterval</key><integer>${checkIntervalSeconds}</integer>
   <key>StandardOutPath</key>${string(resolve(directory, 'schedule.log'))}
   <key>StandardErrorPath</key>${string(resolve(directory, 'schedule.err.log'))}
 </dict>
@@ -151,9 +152,10 @@ async function main() {
     throw new Error('评论须为一行，少于 20 字');
   }
   if (command === 'resolve-publish' && !['published', 'not-published'].includes(positionals[0])) throw new Error(usage);
+  const config = ['schedule-plist', 'tick'].includes(command) ? loadConfig() : undefined;
   const state = new State(directory);
   try {
-    if (command === 'schedule-plist') return schedulePlist();
+    if (command === 'schedule-plist') return schedulePlist(config);
     const now = new Date();
     const { day } = clock(now);
     if (command === 'status') return output(state.status(day));
@@ -164,7 +166,7 @@ async function main() {
         case 'comment': return comment(state, positionals[0], values.text);
         case 'publish': return withApp(device, (app) => publish(app, state, day, now, values.apply));
         case 'resolve-publish': return { slot: state.resolvePublish(positionals[0]), status: positionals[0] };
-        case 'tick': return tick(state, device, now);
+        case 'tick': return tick(state, device, config, now);
       }
     });
     if (command !== 'tick' || result.length) output(result);
