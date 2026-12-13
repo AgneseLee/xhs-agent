@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -61,6 +62,16 @@ export class State {
   setting(name, fallback) {
     if (fallback !== undefined) this.db.prepare('INSERT OR IGNORE INTO setting VALUES (?, ?)').run(name, fallback);
     return this.db.prepare('SELECT value FROM setting WHERE name = ?').get(name)?.value;
+  }
+
+  latestTaskReset() {
+    const value = this.setting('task_reset');
+    return value && JSON.parse(value);
+  }
+
+  resetTasks(day, at) {
+    this.db.prepare('INSERT OR REPLACE INTO setting VALUES (?, ?)')
+      .run('task_reset', JSON.stringify({ id: randomUUID(), day, at }));
   }
 
   claimTaskBatch(id) {
@@ -180,6 +191,11 @@ export class State {
 
   pendingPublish() {
     return this.db.prepare("SELECT * FROM action WHERE kind = 'publish' AND status = 'pending'").get();
+  }
+
+  publishedOn(day) {
+    return Boolean(this.db.prepare("SELECT 1 FROM action WHERE kind = 'publish' AND day = ? AND status = 'done' LIMIT 1")
+      .get(day));
   }
 
   resolvePublish(result) {

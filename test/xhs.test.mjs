@@ -703,6 +703,91 @@ test('manual publication respects a pending result and the daily task slot', asy
     { status: 'already-handled' });
 });
 
+test('reset opens a fresh round, preserves history, and skips elapsed automatic slots', async (t) => {
+  const { dir, state } = useState(t);
+  t.after(() => state.close());
+  const day = '2026-12-05';
+  const at = (time) => new Date(`${day}T${time}+08:00`);
+  const task = {
+    id: 2, type: 'home', starttime: '12:00', actions: ['like'], postCount: 1, minLikes: 0, maxPages: 1,
+    startWindowMinutes: 10, runWindowMinutes: 60,
+  };
+  const future = { ...task, id: 4, starttime: '18:00' };
+  const config = { schedule: [task, future] };
+  const oldPost = { id: 'old', title: '已处理', author: '作者', source: 'home' };
+  const nextPost = { ...oldPost, id: 'new', title: '新笔记' };
+  state.phase(day, 'home', 'done');
+  state.phase(day, 'manual:home:old', 'done');
+  state.selectEngagementPost(day, 'manual:home:old', oldPost, oldPost.id, task.actions);
+  state.completeEngagementPost(day, 'manual:home:old', oldPost.id);
+  state.recordPending({ kind: 'like', id: oldPost.id, day, job: 'manual:home:old' });
+  state.confirm('like', oldPost.id);
+
+  const now = at('12:01:00');
+  state.resetTasks(day, now.getTime());
+  const readOnly = new State(dir, { readOnly: true });
+  t.after(() => readOnly.close());
+  const status = () => scheduleStatus(readOnly, config, now).tasks;
+  assert.deepEqual(status().map(({ status }) => status), ['pending', 'pending']);
+  assert.equal(status()[0].progress.posts.done, 0);
+  assert.equal(status()[0].progress.like.done, 0);
+  assert.equal(dueEngagement(state, config.schedule, now), undefined);
+
+  const liked = [];
+  const app = {
+    checkpoint() {},
+    async *pages() { yield [oldPost, nextPost]; },
+    async detail(post) { return { id: post.id }; },
+    canLike() { return true; },
+    async sendLike(detail, commit) { await commit(() => liked.push(detail.id)); return true; },
+    async verifyLike() { return true; },
+  };
+  const run = await runTaskNow(state, {}, task, { now, openApp: (_, work) => work(app) });
+  assert.equal(run.posts.done, 1);
+  assert.deepEqual(liked, [nextPost.id]);
+  assert.equal(state.engagementPostCounts(day, 'manual:home:old').done, 1);
+  assert.equal(status()[0].status, 'done');
+
+  t.mock.method(App.prototype, 'open', async () => {});
+  t.mock.method(App.prototype, 'pages', async function* () { yield []; });
+  const [automatic] = await tick(state, {}, config, at('18:00:00'));
+  assert.equal(automatic.id, future.id);
+  assert.equal(scheduleStatus(state, config, at('18:00:00')).tasks[1].status, 'done');
+  assert.equal(dueEngagement(state, config.schedule, new Date('2026-12-06T12:00:00+08:00')).job, 'home');
+
+  state.resetTasks(day, now.getTime());
+  assert.equal(status()[0].status, 'pending');
+  assert.equal(status()[0].progress.posts.done, 0);
+  assert.equal(state.engagementPostCounts(day, run.job).done, 1);
+});
+
+test('after reset, a previous publication allows a manual run but never another automatic publication that day', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const now = new Date('2026-12-05T16:00:00+08:00');
+  const { day } = clock(now);
+  const task = { id: 3, type: 'publish', starttime: '18:00', yieldBeforeSeconds: 0 };
+  const config = { schedule: [task] };
+  state.phase(day, 'drafts', 'done');
+  state.recordPending({ kind: 'publish', id: day, day, job: 'drafts', detail: '已发布' });
+  state.confirm('publish', day);
+  state.resetTasks(day, now.getTime());
+  assert.equal(scheduleStatus(state, config, now).tasks[0].status, 'pending');
+  const open = t.mock.method(App.prototype, 'open', async () => assert.fail('must not open the device'));
+  assert.deepEqual(await tick(state, {}, config, new Date(`${day}T18:00:00+08:00`)), []);
+  assert.equal(open.mock.callCount(), 0);
+
+  const app = {
+    oldestDraft: async () => ({ row: { title: '下一条草稿', date: '昨天 12:00' } }),
+    publish: async (_, commit) => commit(() => {}),
+  };
+  const options = { now, openApp: (_, work) => work(app) };
+  assert.equal((await runTaskNow(state, {}, task, options)).status, 'published');
+  assert.deepEqual(await runTaskNow(state, {}, task, options), { status: 'already-handled' });
+  assert.deepEqual(state.status(day).actions.map(({ detail }) => detail), ['已发布', '下一条草稿']);
+  assert.equal(scheduleStatus(state, config, now).tasks[0].actionStatus, 'done');
+});
+
 test('batch execution follows list order, reruns completed tasks, and reports failures without replaying', async (t) => {
   const { state } = useState(t);
   t.after(() => state.close());

@@ -6,6 +6,7 @@ import { sortTasksByStartTime } from './task-order.mjs';
 
 const statuses = {
   upcoming: '待开始',
+  pending: '待执行',
   due: '已到期',
   resumable: '可续跑',
   done: '已完成',
@@ -130,6 +131,7 @@ export default function ConsolePage() {
   const [progressError, setProgressError] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [editor, setEditor] = useState(null);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
@@ -152,10 +154,18 @@ export default function ConsolePage() {
   useEffect(() => {
     const controller = new AbortController();
     loadTasks(controller.signal);
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (resetting) return;
+    const controller = new AbortController();
     let timer;
     async function poll() {
       try {
-        setProgress(await request('/api/progress', { signal: controller.signal }));
+        const latest = await request('/api/progress', { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setProgress(latest);
         setProgressError('');
       } catch (problem) {
         if (!controller.signal.aborted) setProgressError(problem.message);
@@ -168,13 +178,13 @@ export default function ConsolePage() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, []);
+  }, [resetting]);
 
   const tasks = snapshot?.config.schedule ?? [];
   const visibleTasks = sortByStartTime ? sortTasksByStartTime(tasks) : tasks;
   const progressById = new Map(progress?.tasks.map((task) => [task.id, task]));
   const completed = tasks.filter((task) => progressById.get(task.id)?.status === 'done').length;
-  const busy = loading || saving;
+  const busy = loading || saving || resetting;
 
   async function save(schedule, message) {
     setSaving(true);
@@ -222,6 +232,28 @@ export default function ConsolePage() {
     const destination = index + offset;
     [schedule[index], schedule[destination]] = [schedule[destination], schedule[index]];
     save(schedule, '执行顺序已更新。');
+  }
+
+  async function resetTasks() {
+    if (!window.confirm('重置今天的所有任务？本轮进度归零，执行历史会保留。\n已过开始时间的任务可手动执行。')) return;
+    setResetting(true);
+    setError('');
+    setFeedback('');
+    setRunNotice(null);
+    try {
+      const latest = await request('/api/progress', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revision: snapshot.revision }),
+      });
+      setProgress(latest);
+      setProgressError('');
+      setFeedback('已重置全部任务。');
+    } catch (problem) {
+      setError(problem.message);
+    } finally {
+      setResetting(false);
+    }
   }
 
   async function runNow(task, current) {
@@ -308,6 +340,9 @@ export default function ConsolePage() {
                 <option value="config">按配置顺序（可手动调整）</option>
               </select>
               <button className="refresh" disabled={busy} onClick={() => loadTasks()}>重新读取配置</button>
+              <button disabled={busy || running !== null || !tasks.length || Boolean(progress?.pendingPublish)} onClick={resetTasks}>
+                {resetting ? '重置中…' : '重置全部任务'}
+              </button>
               <button className="primary" disabled={busy || running !== null || !tasks.length} onClick={runAll}>
                 {running === 'all' ? '批量执行中…' : '重新执行列表全部任务'}
               </button>

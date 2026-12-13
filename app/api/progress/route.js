@@ -1,19 +1,24 @@
 import { resolve } from 'node:path';
-import { loadConfig } from '../../../src/config.mjs';
+import { ConfigConflict, loadConfig } from '../../../src/config.mjs';
 import { scheduleStatus } from '../../../src/jobs.mjs';
-import { State } from '../../../src/state.mjs';
+import { clock } from '../../../src/rules.mjs';
+import { Busy, State } from '../../../src/state.mjs';
 import { checkLocalRequest, configFile, json } from '../local.js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+
+function openState(options) {
+  const directory = resolve(/* turbopackIgnore: true */ process.env.XHS_STATE_DIR || '.xhs');
+  return new State(directory, options);
+}
 
 export function GET(request) {
   const forbidden = checkLocalRequest(request);
   if (forbidden) return forbidden;
   try {
     const config = loadConfig(configFile);
-    const directory = resolve(/* turbopackIgnore: true */ process.env.XHS_STATE_DIR || '.xhs');
-    const state = new State(directory, { readOnly: true });
+    const state = openState({ readOnly: true });
     try {
       state.db.exec('BEGIN');
       return json(scheduleStatus(state, config));
@@ -21,6 +26,33 @@ export function GET(request) {
       state.close();
     }
   } catch (error) {
+    return json({ error: error.message }, 500);
+  }
+}
+
+export async function POST(request) {
+  const forbidden = checkLocalRequest(request);
+  if (forbidden) return forbidden;
+  const data = await request.json().catch(() => null);
+  if (typeof data?.revision !== 'string') return json({ error: '配置版本无效。' }, 400);
+
+  try {
+    const config = loadConfig(configFile, data.revision);
+    if (!config.schedule.length) return json({ error: '任务列表为空。' }, 400);
+    const state = openState();
+    try {
+      return await state.exclusive(() => {
+        if (state.pendingPublish()) return json({ error: '请先核实发布结果，再重置任务。' }, 409);
+        const now = new Date();
+        state.resetTasks(clock(now).day, now.getTime());
+        return json(scheduleStatus(state, config, now));
+      });
+    } finally {
+      state.close();
+    }
+  } catch (error) {
+    if (error instanceof Busy) return json({ error: '设备正在执行任务，请稍后重试。' }, 409);
+    if (error instanceof ConfigConflict) return json({ error: error.message }, 409);
     return json({ error: error.message }, 500);
   }
 }

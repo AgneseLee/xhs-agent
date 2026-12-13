@@ -4,6 +4,9 @@ import { App, PostInteractionError, targetStillMoving } from './app.mjs';
 
 // Preserve the SQLite history for the three original jobs.
 const jobName = (id) => ({ 1: 'search', 2: 'home', 3: 'drafts' })[id] ?? String(id);
+const taskJobName = (id, day, reset) => reset?.day === day ? `reset:${reset.id}:${jobName(id)}` : jobName(id);
+const startsAfterReset = (slot, reset) => !reset || slot.start > reset.at;
+const publicationId = (id, day, job) => job === jobName(id) ? day : job;
 export class YieldForPublish extends Error {}
 export class BatchAlreadyStarted extends Error {}
 
@@ -230,56 +233,71 @@ async function engageJob(app, state, day, task, job, draftComment = generateComm
 }
 
 export function engage(app, state, day, task, draftComment) {
-  return engageJob(app, state, day, task, jobName(task.id), draftComment);
+  return engageJob(app, state, day, task, taskJobName(task.id, day, state.latestTaskReset()), draftComment);
 }
 
-function engagementWindow(state, task, now, since) {
-  const { day, start } = scheduledSlot(now, task.starttime);
-  const phase = state.phase(day, jobName(task.id));
+function engagementWindow(state, task, now, since, reset) {
+  const slot = scheduledSlot(now, task.starttime);
+  const { day, start } = slot;
+  const job = taskJobName(task.id, day, reset);
+  const phase = state.phase(day, job);
   const window = phase ? task.runWindowMinutes : task.startWindowMinutes;
-  const due = day >= since && phase !== 'done' && now < start + window * 60_000;
-  return { day, phase, due, deadline: start + task.runWindowMinutes * 60_000 };
+  const due = day >= since && startsAfterReset(slot, reset) && phase !== 'done' && now < start + window * 60_000;
+  return { day, start, job, due, deadline: start + task.runWindowMinutes * 60_000 };
 }
 
-export function dueEngagement(state, schedule, now, since = '') {
+export function dueEngagement(state, schedule, now, since = '', reset = state.latestTaskReset()) {
   for (const task of schedule) {
     if (task.type === 'publish') continue;
-    const { day, due, deadline } = engagementWindow(state, task, now, since);
-    if (due) return { task, day, deadline };
+    const { day, job, due, deadline } = engagementWindow(state, task, now, since, reset);
+    if (due) return { task, day, job, deadline };
   }
+}
+
+function publicationDue(state, task, slot, since, reset) {
+  const { day } = slot;
+  if (day < since || !startsAfterReset(slot, reset) || state.phase(day, taskJobName(task.id, day, reset)) === 'done') {
+    return false;
+  }
+  // Extra drafts after a successful publication require a manual run.
+  return reset?.day !== day || !state.publishedOn(day);
 }
 
 export function scheduleStatus(state, config, now = new Date()) {
   const { day, time } = clock(now);
   const since = state.setting('schedule_started') ?? day;
+  const reset = state.latestTaskReset();
   const pending = state.pendingPublish();
   const tasks = config.schedule.map((task) => {
-    const job = jobName(task.id);
     if (task.type === 'publish') {
       const slot = scheduledSlot(now, task.starttime);
-      const due = slot.day >= since && state.phase(slot.day, job) !== 'done'
+      const due = publicationDue(state, task, slot, since, reset)
         && state.action('publish', slot.day)?.status !== 'done';
       const runDay = pending?.day ?? (due ? slot.day : day);
+      const job = taskJobName(task.id, runDay, reset);
       const manual = state.latestManualRun(runDay, job);
       const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
-      const actionStatus = state.action('publish', manual?.name ?? runDay)?.status ?? null;
-      let status = 'upcoming';
+      const actionId = pending?.id ?? publicationId(task.id, runDay, manual?.name ?? job);
+      const actionStatus = state.action('publish', actionId)?.status ?? null;
+      let status = reset?.day === runDay ? 'pending' : 'upcoming';
       if (pending) status = 'pending-confirmation';
       else if (phase === 'done' || actionStatus === 'done') status = 'done';
-      else if (manual) status = 'resumable';
+      else if (manual || (reset?.day === runDay && phase)) status = 'resumable';
       else if (due) status = 'due';
       return { ...task, day: runDay, status, phase, actionStatus, manualRun: manual?.name };
     }
 
-    const window = engagementWindow(state, task, now, since);
+    const window = engagementWindow(state, task, now, since, reset);
     const runDay = window.due ? window.day : day;
+    const job = taskJobName(task.id, runDay, reset);
     const manual = state.latestManualRun(runDay, job);
     const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
-    let status = 'upcoming';
+    let status = reset?.day === runDay ? 'pending' : 'upcoming';
     if (phase === 'done') status = 'done';
     else if (manual) status = 'resumable';
     else if (window.due) status = phase ? 'resumable' : 'due';
-    else if (window.day === day) status = phase ? 'expired' : 'missed';
+    else if (window.day === day && startsAfterReset(window, reset)) status = phase ? 'expired' : 'missed';
+    else if (reset?.day === runDay && phase) status = 'resumable';
     return { ...task, day: runDay, status, phase, manualRun: manual?.name,
       progress: engagementProgress(state, runDay, task, manual?.name ?? job) };
   });
@@ -292,17 +310,18 @@ export function scheduleStatus(state, config, now = new Date()) {
   };
 }
 
-async function publishTask(state, options, task, day, now, openApp = withApp, manualJob) {
-  const job = manualJob ?? jobName(task.id);
-  if (manualJob) state.phase(day, job, 'publish');
-  const result = await openApp(options, (app) => publish(app, state, day, now, true, job, manualJob));
+async function publishTask(state, options, task, day, now, job, openApp = withApp) {
+  const actionId = publicationId(task.id, day, job);
+  if (actionId !== day) state.phase(day, job, 'publish');
+  const result = await openApp(options, (app) => publish(app, state, day, now, true, job, actionId));
   state.phase(day, job, 'done');
   return { id: task.id, desc: task.desc, ...result };
 }
 
 export async function runTaskNow(state, options, task, { now = new Date(), openApp = withApp, rerunId } = {}) {
   const [current] = scheduleStatus(state, { schedule: [task] }, now).tasks;
-  const baseJob = jobName(task.id);
+  const reset = state.latestTaskReset();
+  const baseJob = taskJobName(task.id, current.day, reset);
   const requestedJob = rerunId && `manual:${baseJob}:${rerunId}`;
   const previous = requestedJob && state.manualRun(requestedJob);
   if (previous?.phase === 'done' || (requestedJob && state.action('publish', requestedJob)?.status === 'done')) {
@@ -312,8 +331,9 @@ export async function runTaskNow(state, options, task, { now = new Date(), openA
   if (current.status === 'done' && !requestedJob) return { status: 'already-handled' };
 
   const manualJob = current.status === 'done' ? requestedJob : current.manualRun;
-  if (task.type === 'publish') return publishTask(state, options, task, current.day, now, openApp, manualJob);
-  return openApp(options, (app) => engageJob(app, state, current.day, task, manualJob ?? baseJob));
+  const job = manualJob ?? baseJob;
+  if (task.type === 'publish') return publishTask(state, options, task, current.day, now, job, openApp);
+  return openApp(options, (app) => engageJob(app, state, current.day, task, job));
 }
 
 export async function runAllTasks(state, options, schedule, { rerunId, openApp = withApp }) {
@@ -342,16 +362,17 @@ export async function runAllTasks(state, options, schedule, { rerunId, openApp =
 export async function tick(state, options, config, now = new Date()) {
   const { day } = clock(now);
   const since = state.setting('schedule_started', day);
+  const reset = state.latestTaskReset();
   const publication = config.schedule.find((task) => task.type === 'publish');
   const output = [];
   let pauseAt = Infinity;
   if (publication) {
     const slot = scheduledSlot(now, publication.starttime);
-    const job = jobName(publication.id);
+    const job = taskJobName(publication.id, slot.day, reset);
     const { id, desc } = publication;
-    if (slot.day >= since && state.phase(slot.day, job) !== 'done') {
+    if (publicationDue(state, publication, slot, since, reset)) {
       try {
-        output.push(await publishTask(state, options, publication, slot.day, now));
+        output.push(await publishTask(state, options, publication, slot.day, now, job));
       } catch (error) {
         output.push({ id, desc, job, slot: slot.day, error: error.message });
       }
@@ -359,21 +380,22 @@ export async function tick(state, options, config, now = new Date()) {
     if (state.pendingPublish()?.day === day) return output;
     const nextPublicationAt = slot.start + 86_400_000;
     const nextDay = clock(new Date(nextPublicationAt)).day;
-    if (publication.yieldBeforeSeconds && state.phase(nextDay, job) !== 'done') {
+    if (publication.yieldBeforeSeconds
+      && publicationDue(state, publication, { day: nextDay, start: nextPublicationAt }, since, reset)) {
       pauseAt = nextPublicationAt - publication.yieldBeforeSeconds * 1_000;
     }
   }
-  const due = dueEngagement(state, config.schedule, now, since);
+  const due = dueEngagement(state, config.schedule, now, since, reset);
   if (!due || now >= pauseAt) return output;
   const { id, desc } = due.task;
+  const { job } = due;
   try {
     const checkpoint = () => {
       const current = Date.now();
       if (current >= pauseAt || current >= due.deadline) throw new YieldForPublish();
     };
-    output.push(await withApp({ ...options, checkpoint }, (app) => engage(app, state, due.day, due.task)));
+    output.push(await withApp({ ...options, checkpoint }, (app) => engageJob(app, state, due.day, due.task, job)));
   } catch (error) {
-    const job = jobName(id);
     output.push(error instanceof YieldForPublish
       ? { id, desc, job, status: 'paused' }
       : { id, desc, job, error: error.message });
