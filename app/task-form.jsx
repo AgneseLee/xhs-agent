@@ -1,0 +1,96 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+
+export const taskTypes = { search: '关键词搜索', home: '首页发现', publish: '草稿发布' };
+
+const engagementFields = [
+  ['postCount', '目标篇数', 1, undefined],
+  ['minLikes', '最低点赞数', 0, 100],
+  ['maxPages', '最多浏览页数', 1, 30],
+  ['startWindowMinutes', '启动窗口（分钟）', 1, 10, 1440],
+  ['runWindowMinutes', '执行窗口（分钟）', 1, 60, 1440],
+];
+const actionOptions = [
+  ['like', '仅点赞'],
+  ['comment', '仅评论'],
+  ['like,comment', '先点赞，再评论'],
+  ['comment,like', '先评论，再点赞'],
+];
+
+export function TaskForm({ task, saving, error, onSave, onClose }) {
+  const dialog = useRef(null);
+  const [type, setType] = useState(task.type ?? 'search');
+
+  useEffect(() => {
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  function submit(event) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const next = { ...task, type, desc: fields.get('desc').trim(), starttime: fields.get('starttime') };
+    for (const name of ['keyword', 'actions', 'yieldBeforeSeconds', ...engagementFields.map(([key]) => key)]) {
+      delete next[name];
+      const value = fields.get(name);
+      if (value === null || value === '') continue;
+      if (name === 'keyword') next[name] = value.trim();
+      else if (name === 'actions') next[name] = value.split(',');
+      else next[name] = Number(value);
+    }
+    onSave(next);
+  }
+
+  return (
+    <dialog ref={dialog} aria-labelledby="editor-title" onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}>
+      <form onSubmit={submit} className="editor">
+        <div className="editor-heading">
+          <h2 id="editor-title">{task.id === undefined ? '新建任务' : '编辑任务'}</h2>
+          <button type="button" className="icon-button close" aria-label="关闭" disabled={saving} onClick={onClose}>×</button>
+        </div>
+        <fieldset disabled={saving} className="editor-fields">
+          <label className="wide">任务名称
+            <input name="desc" defaultValue={task.desc} required />
+          </label>
+          <label>任务类型
+            <select value={type} onChange={(event) => setType(event.target.value)}>
+              {Object.entries(taskTypes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+            </select>
+          </label>
+          <label>开始时间（北京时间）
+            <input name="starttime" type="time" defaultValue={task.starttime} required />
+          </label>
+          {type === 'search' && <label className="wide">搜索关键词
+            <input name="keyword" defaultValue={task.keyword} required />
+          </label>}
+          {type === 'publish' ? (
+            <label className="wide">发布前暂停互动（秒）
+              <input name="yieldBeforeSeconds" type="number" min="0" max="86399" defaultValue={task.yieldBeforeSeconds ?? 30} required />
+            </label>
+          ) : (
+            <>
+              <label>互动方式
+                <select name="actions" defaultValue={task.actions?.join(',') ?? 'like,comment'}>
+                  {actionOptions.map(([key, name]) => <option value={key} key={key}>{name}</option>)}
+                </select>
+              </label>
+              {engagementFields.map(([key, label, min, fallback, max]) => (
+                <label key={key}>{label}
+                  <input name={key} type="number" min={min} max={max}
+                    placeholder={fallback?.toString()} defaultValue={task[key]} required={key === 'postCount'} />
+                </label>
+              ))}
+            </>
+          )}
+        </fieldset>
+        {error && <p className="notice error" role="alert">{error}</p>}
+        <div className="editor-footer">
+          <button type="button" disabled={saving} onClick={onClose}>取消</button>
+          <button className="primary" type="submit" disabled={saving}>{saving ? '保存中…' : '保存任务'}</button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

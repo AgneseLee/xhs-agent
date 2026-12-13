@@ -5,16 +5,15 @@ import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { generateComment } from './comment-agent.mjs';
-import { loadConfig } from './config.mjs';
-import { act, likePosts, publish, scheduleStatus, tick, withApp } from './jobs.mjs';
-import { clock, validComment } from './rules.mjs';
-import { Busy, State } from './state.mjs';
+import { generateComment } from './src/comment-agent.mjs';
+import { loadConfig } from './src/config.mjs';
+import { act, likePosts, publish, scheduleStatus, tick, withApp } from './src/jobs.mjs';
+import { launcherStatus, scheduleDomain, scheduleLabel, scheduleTarget } from './src/launcher.mjs';
+import { clock, validComment } from './src/rules.mjs';
+import { Busy, State } from './src/state.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const scheduleLabel = 'local.xhs-agent';
-const scheduleDomain = process.platform === 'darwin' ? `gui/${process.getuid()}` : null;
-const scheduleTarget = `${scheduleDomain}/${scheduleLabel}`;
+const configFile = resolve(root, 'config.json');
 const directory = resolve(process.env.XHS_STATE_DIR || resolve(root, '.xhs'));
 const device = { binary: process.env.XHS_AGENT_DEVICE, serial: process.env.XHS_SERIAL };
 const usage = `node cli.mjs search 兔子 鸭子 [--min-likes 101] [--limit 10] [--pages 12]
@@ -51,32 +50,6 @@ function integer(raw, fallback, name, min, max) {
 
 function output(value) {
   console.log(JSON.stringify(value, null, 2));
-}
-
-function launcherStatus() {
-  const label = scheduleLabel;
-  if (!scheduleDomain) {
-    return { label, loaded: null, state: 'unavailable', error: '定时任务需要 macOS 的 launchd' };
-  }
-  const result = spawnSync('launchctl', ['print', scheduleTarget], { encoding: 'utf8', timeout: 3_000 });
-  if (result.status !== 0) {
-    if (/Could not find service|Service not found/iu.test(result.stderr ?? '')) {
-      return { label, loaded: false, state: 'not loaded' };
-    }
-    const error = result.error?.message ?? result.stderr?.trim();
-    return { label, loaded: null, state: 'unavailable', error };
-  }
-  const lines = result.stdout.split('\n');
-  const field = (name) => {
-    const prefix = `\t${name} = `;
-    return lines.find((line) => line.startsWith(prefix))?.slice(prefix.length).trim();
-  };
-  return {
-    label, loaded: true, state: field('state'),
-    installedPlist: field('path'), runInterval: field('run interval'), runs: field('runs'),
-    lastExitCode: field('last exit code'), pid: field('pid'),
-    stdoutPath: field('stdout path'), stderrPath: field('stderr path'),
-  };
 }
 
 function schedulePlist({ checkIntervalSeconds }, codexBinary = process.env.XHS_CODEX_BIN) {
@@ -116,7 +89,7 @@ function startSchedule() {
   if (status.loaded === null) throw new Error(status.error || '无法检查 launchd 服务状态');
   if (status.loaded) return console.log(`${scheduleLabel} 已加载。`);
 
-  const config = loadConfig();
+  const config = loadConfig(configFile);
   const codexBinary = process.env.XHS_CODEX_BIN
     || spawnSync('/usr/bin/which', ['codex'], { encoding: 'utf8' }).stdout?.trim();
   const plist = schedulePlist(config, codexBinary);
@@ -226,7 +199,7 @@ async function main() {
   if (command === 'resolve-publish' && !['published', 'not-published'].includes(positionals[0])) throw new Error(usage);
   if (command === 'schedule-start') return startSchedule();
   if (command === 'schedule-stop') return stopSchedule();
-  const config = ['schedule-plist', 'schedule-check', 'tick'].includes(command) ? loadConfig() : undefined;
+  const config = ['schedule-plist', 'schedule-check', 'tick'].includes(command) ? loadConfig(configFile) : undefined;
   const state = new State(directory, { readOnly: command === 'schedule-check' });
   try {
     if (command === 'schedule-plist') return process.stdout.write(schedulePlist(config));

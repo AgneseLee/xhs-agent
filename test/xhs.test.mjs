@@ -3,12 +3,14 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { App, Screen, cards, historyContains, likesInProfile } from './app.mjs';
-import { generateComment } from './comment-agent.mjs';
-import { loadConfig } from './config.mjs';
-import { act, dueEngagement, engage, likePosts, publish, scheduleStatus, tick } from './jobs.mjs';
-import { clock, draftTime, likes, scheduledSlot, validComment } from './rules.mjs';
-import { Busy, State } from './state.mjs';
+import { App, PostInteractionError, Screen, cards, historyContains, likesInProfile } from '../src/app.mjs';
+import { generateComment } from '../src/comment-agent.mjs';
+import { loadConfig } from '../src/config.mjs';
+import {
+  act, BatchAlreadyStarted, dueEngagement, engage, likePosts, publish, runAllTasks, runTaskNow, scheduleStatus, tick,
+} from '../src/jobs.mjs';
+import { clock, draftTime, likes, scheduledSlot, validComment } from '../src/rules.mjs';
+import { Busy, State } from '../src/state.mjs';
 
 function useState(t) {
   const dir = mkdtempSync(join(tmpdir(), 'xhs-test-'));
@@ -608,6 +610,143 @@ test('engagement can resume after its start window and honors completed phases',
   assert.equal(dueAt('18:11:00'), undefined);
 });
 
+test('manual execution resumes an expired task and keeps its completed posts', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const now = new Date('2026-12-05T20:00:00+08:00');
+  const day = clock(now).day;
+  const task = {
+    id: 7, type: 'search', keyword: '鸭鸭', actions: ['like'], postCount: 2,
+    starttime: '18:00', startWindowMinutes: 10, runWindowMinutes: 60, minLikes: 0, maxPages: 1,
+  };
+  const job = String(task.id);
+  const completed = { id: 'already', title: '散步', author: '作者', source: task.keyword };
+  const next = { ...completed, id: 'next', title: '新笔记' };
+  state.phase(day, job, 'engage');
+  state.selectEngagementPost(day, job, completed, completed.id, task.actions);
+  state.completeEngagementPost(day, job, completed.id);
+  const sent = [];
+  const app = {
+    checkpoint() {},
+    async *pages(keyword) {
+      assert.equal(keyword, task.keyword);
+      yield [next];
+    },
+    async detail(post) { return { id: post.id }; },
+    async backTo() {},
+    canLike() { return true; },
+    async sendLike(detail, commit) { await commit(() => sent.push(detail.id)); return true; },
+    async verifyLike() { return true; },
+  };
+  const config = { schedule: [task] };
+  assert.equal(scheduleStatus(state, config, now).tasks[0].status, 'expired');
+  assert.equal(dueEngagement(state, config.schedule, now), undefined);
+  const openApp = (_, work) => work(app);
+  const noDevice = () => assert.fail('must not open the device again');
+  const result = await state.exclusive(() => runTaskNow(state, {}, task, { now, openApp }));
+  assert.equal(result.posts.done, 2);
+  assert.deepEqual(sent, [next.id]);
+  assert.equal(scheduleStatus(state, config, now).tasks[0].status, 'done');
+  assert.deepEqual(await runTaskNow(state, {}, task, { now, openApp: noDevice }),
+    { status: 'already-handled' });
+
+  const rerunId = 'new-run';
+  app.pages = async function* () { throw new Error('connection interrupted'); };
+  await assert.rejects(runTaskNow(state, {}, task, { now, openApp, rerunId }), /connection interrupted/);
+  const interrupted = scheduleStatus(state, config, now).tasks[0];
+  assert.equal(interrupted.status, 'resumable');
+  assert.equal(interrupted.progress.posts.done, 0);
+  const fresh = { ...next, id: 'fresh' };
+  app.pages = async function* () { yield [next, fresh]; };
+  const rerun = await runTaskNow(state, {}, task, { now, openApp });
+  assert.equal(rerun.job, interrupted.manualRun);
+  assert.equal(rerun.posts.done, 1);
+  assert.deepEqual(sent, [next.id, fresh.id]);
+  assert.equal(state.engagementPostCounts(day, job).done, 2);
+  assert.equal(scheduleStatus(state, config, now).tasks[0].progress.posts.done, 1);
+  assert.deepEqual(await runTaskNow(state, {}, task, { now, openApp: noDevice, rerunId }),
+    { status: 'already-handled' });
+});
+
+test('manual publication respects a pending result and the daily task slot', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const now = new Date('2026-12-05T16:00:00+08:00');
+  const day = clock(now).day;
+  const task = { id: 3, type: 'publish', starttime: '18:10', yieldBeforeSeconds: 30 };
+  state.recordPending({ kind: 'publish', id: '2026-12-04', day: '2026-12-04', job: 'drafts', detail: '一条草稿' });
+  const noDevice = () => assert.fail('must not open the device');
+  await assert.rejects(runTaskNow(state, {}, task, { now, openApp: noDevice }), /先核实/);
+  state.resolvePublish('published');
+  const draft = { row: { title: '下一条草稿', date: '昨天 12:00' } };
+  const app = { oldestDraft: async () => draft, publish: async (_, commit) => commit(() => {}) };
+  const openApp = (_, work) => work(app);
+  const result = await runTaskNow(state, {}, task, { now, openApp });
+  assert.equal(result.status, 'published');
+  assert.equal(state.action('publish', day).status, 'done');
+  assert.deepEqual(await runTaskNow(state, {}, task, { now, openApp: noDevice }),
+    { status: 'already-handled' });
+  const rerunId = 'additional-draft';
+  app.oldestDraft = async () => ({ row: { ...draft.row, title: '再下一条草稿' } });
+  assert.equal((await runTaskNow(state, {}, task, { now, openApp, rerunId })).status, 'published');
+  assert.deepEqual(state.status(day).actions.map(({ id, detail }) => [id, detail]),
+    [[day, '下一条草稿'], [`manual:drafts:${rerunId}`, '再下一条草稿']]);
+  assert.equal(scheduleStatus(state, { schedule: [task] }, now).tasks[0].actionStatus, 'done');
+  assert.deepEqual(await runTaskNow(state, {}, task, { now, openApp: noDevice, rerunId }),
+    { status: 'already-handled' });
+});
+
+test('batch execution follows list order, reruns completed tasks, and reports failures without replaying', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const { day } = clock();
+  const schedule = [[9, '第一项'], [7, '第二项'], [8, '第三项']].map(([id, keyword]) => ({
+    id, keyword, desc: keyword, type: 'search', actions: ['like'], postCount: 1, minLikes: 0, maxPages: 1,
+    starttime: '00:00', startWindowMinutes: 5, runWindowMinutes: 30,
+  }));
+  state.phase(day, '9', 'done');
+  const visited = [];
+  const app = {
+    checkpoint() {},
+    async *pages(keyword) {
+      visited.push(keyword);
+      if (keyword === '第二项') throw new Error('搜索失败');
+      yield [];
+    },
+  };
+  const options = { rerunId: 'sample-batch', openApp: (_, work) => work(app) };
+  const { results } = await state.exclusive(() => runAllTasks(state, {}, schedule, options));
+  assert.deepEqual(visited, ['第一项', '第二项', '第三项']);
+  assert.deepEqual(results.map(({ id }) => id), [9, 7, 8]);
+  assert.equal(results[0].job, 'manual:9:sample-batch');
+  assert.equal(results[1].error, '搜索失败');
+  assert.equal(results[2].posts.done, 0);
+  assert.equal(state.phase(day, '9'), 'done');
+  await assert.rejects(runAllTasks(state, {}, schedule, options), BatchAlreadyStarted);
+  assert.equal(visited.length, 3);
+});
+
+test('batch preserves the phone for review when a publication result is uncertain', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const schedule = [
+    { id: 3, desc: '发布草稿', type: 'publish', starttime: '00:00', yieldBeforeSeconds: 30 },
+    { id: 2, desc: '首页互动', type: 'home', starttime: '00:01' },
+  ];
+  const app = {
+    oldestDraft: async () => ({ row: { title: '草稿' } }),
+    publish: async (_, commit) => commit(() => { throw new Error('发布后连接中断'); }),
+  };
+  let openings = 0;
+  const { results } = await runAllTasks(state, {}, schedule, {
+    rerunId: 'pending-publication',
+    openApp: (_, work) => { openings += 1; return work(app); },
+  });
+  assert.equal(openings, 1);
+  assert.deepEqual(results.map(({ status }) => status), ['failed', 'skipped']);
+  assert.equal(state.pendingPublish().detail, '草稿');
+});
+
 test('schedule status reads every task and its progress without advancing it', (t) => {
   const { dir, state } = useState(t);
   t.after(() => state.close());
@@ -694,7 +833,8 @@ test('paired search resumes a reserved post across database connections and neve
     async verifyComment(post, message) {
       assert.equal(post.id, 'detail-a');
       assert.equal(message, '户外日记a短评');
-      return !interrupt;
+      if (interrupt) throw new Error('核对历史时连接中断');
+      return true;
     },
   };
   const draft = async (text) => text + '短评';
@@ -706,13 +846,60 @@ test('paired search resumes a reserved post across database connections and neve
   t.after(() => resumed.close());
   interruptBeforeComment = false;
   await assert.rejects(engage(app, resumed, day, task, draft), /发送后连接中断/);
-  await assert.rejects(engage(app, resumed, day, task, draft), /评论仍待确认/);
+  await assert.rejects(engage(app, resumed, day, task, draft), /核对历史时连接中断/);
   assert.deepEqual(sent, [['like', 'detail-a'], ['comment', 'detail-a']]);
   interrupt = false;
   const result = await engage(app, resumed, day, task, draft);
   assert.deepEqual(result.posts, { done: 2, pending: 0, total: 2, target: 2 });
   assert.deepEqual(sent, [['like', 'detail-a'], ['comment', 'detail-a'], ['like', 'detail-b'], ['comment', 'detail-b']]);
   assert.equal(locateCalls, 1);
+});
+
+test('an unconfirmed post is skipped and later posts fill the target', async (t) => {
+  for (const resume of [false, true]) {
+    await t.test(resume ? 'resume an old pending comment' : 'comment becomes pending during the run', async (t) => {
+      const { state } = useState(t);
+      t.after(() => state.close());
+      const day = '2026-12-05';
+      const task = { id: 2, type: 'home', actions: ['like', 'comment'], postCount: 2, minLikes: 0, maxPages: 1 };
+      const posts = ['a', 'b', 'c'].map((id) => ({ id, title: `笔记 ${id}`, author: '作者', source: 'home' }));
+      const sent = [];
+      if (resume) {
+        const [post] = posts;
+        state.selectEngagementPost(day, 'home', post, post.id, task.actions, post.title);
+        state.recordPending({ kind: 'like', day, job: 'home', id: post.id });
+        state.confirm('like', post.id);
+        state.recordPending({ kind: 'comment', day, job: 'home', id: post.id, detail: post.title });
+      }
+
+      const app = {
+        checkpoint() {},
+        async *pages() { yield posts; },
+        async detail(post) { return { id: post.id, text: post.title }; },
+        canLike() { return true; },
+        canComment() { return true; },
+        async sendLike(detail, commit) { await commit(() => sent.push(`like:${detail.id}`)); return true; },
+        async verifyLike() { return true; },
+        async sendComment(detail, post, message, commit) {
+          await commit(() => {
+            sent.push(`comment:${detail.id}`);
+            if (post.id === 'a') throw new PostInteractionError('已点击发送，评论历史暂未确认');
+          });
+          return true;
+        },
+        async verifyComment(post) { assert.equal(post.id, 'a'); return false; },
+      };
+
+      const result = await engage(app, state, day, task, async (text) => text);
+      assert.deepEqual(result.posts, { done: 2, pending: 0, total: 2, target: 2 });
+      assert.deepEqual(result.comment, { done: 2, pending: 1, total: 3 });
+      assert.equal(state.action('like', 'a').status, 'done');
+      assert.equal(state.action('comment', 'a').status, 'pending');
+      assert.deepEqual(sent, [
+        ...(resume ? [] : ['like:a', 'comment:a']), 'like:b', 'comment:b', 'like:c', 'comment:c',
+      ]);
+    });
+  }
 });
 
 test('comment-first engagement reopens the selected post before liking it', async (t) => {

@@ -1,22 +1,65 @@
-import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
-const configFile = new URL('./config.json', import.meta.url);
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string' && Boolean(value.trim());
 const isInteger = (value, min, max = Number.MAX_SAFE_INTEGER) =>
   Number.isSafeInteger(value) && value >= min && value <= max;
 
+export class ConfigError extends Error {}
+export class ConfigConflict extends Error {}
+
 function requireConfig(condition, field, expected) {
-  if (!condition) throw new Error(`config.json 的 ${field} ${expected}`);
+  if (!condition) throw new ConfigError(`config.json 的 ${field} ${expected}`);
 }
 
-export function loadConfig(file = configFile) {
-  let config;
+function readConfig(file) {
   try {
-    config = JSON.parse(readFileSync(file, 'utf8'));
+    const text = readFileSync(file, 'utf8');
+    return { config: JSON.parse(text), revision: createHash('sha256').update(text).digest('hex') };
   } catch (error) {
     throw new Error(`无法读取 config.json（${error.message}）`, { cause: error });
   }
+}
+
+export function loadConfig(file, expectedRevision) {
+  const { config, revision } = readConfig(file);
+  if (expectedRevision !== undefined && revision !== expectedRevision) {
+    throw new ConfigConflict('配置已更新。请重新读取任务后再执行。');
+  }
+  return validateConfig(config);
+}
+
+export function configSnapshot(file) {
+  const snapshot = readConfig(file);
+  validateConfig(structuredClone(snapshot.config));
+  return snapshot;
+}
+
+export function saveSchedule(file, { schedule, revision }) {
+  const current = readConfig(file);
+  const assertCurrent = (version) => {
+    if (version !== revision) throw new ConfigConflict('配置已更新。请重新读取任务后再保存。');
+  };
+  assertCurrent(current.revision);
+  const config = { ...current.config, schedule };
+  validateConfig(structuredClone(config));
+  const text = JSON.stringify(config, null, 2) + '\n';
+  const mode = statSync(file).mode & 0o777;
+  const temporary = mkdtempSync(join(dirname(file), '.xhs-config-'));
+  try {
+    const replacement = join(temporary, 'config.json');
+    writeFileSync(replacement, text, { mode });
+    assertCurrent(readConfig(file).revision);
+    renameSync(replacement, file);
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+  return { config, revision: createHash('sha256').update(text).digest('hex') };
+}
+
+function validateConfig(config) {
   requireConfig(isObject(config), '根节点', '必须是对象');
   requireConfig(isInteger(config.checkIntervalSeconds, 1), 'checkIntervalSeconds', '必须为正整数');
   requireConfig(Array.isArray(config.schedule), 'schedule', '必须是数组');

@@ -1,10 +1,11 @@
 import { generateComment } from './comment-agent.mjs';
 import { clock, scheduledSlot } from './rules.mjs';
-import { App, targetStillMoving } from './app.mjs';
+import { App, PostInteractionError, targetStillMoving } from './app.mjs';
 
 // Preserve the SQLite history for the three original jobs.
 const jobName = (id) => ({ 1: 'search', 2: 'home', 3: 'drafts' })[id] ?? String(id);
 export class YieldForPublish extends Error {}
+export class BatchAlreadyStarted extends Error {}
 
 export async function withApp(options, work) {
   const app = new App(options);
@@ -27,17 +28,17 @@ export async function withApp(options, work) {
   }
 }
 
-export async function publish(app, state, id, now, apply, job = 'drafts') {
+export async function publish(app, state, day, now, apply, job = 'drafts', id = day) {
   const pending = state.pendingPublish();
   if (apply && pending) throw new Error(`发布 ${pending.id} 结果待确认，请先检查手机并运行 resolve-publish`);
-  if (apply && state.attempted('publish', id)) return { slot: id, status: 'already-handled' };
+  if (apply && state.attempted('publish', id)) return { slot: day, status: 'already-handled' };
   const draft = await app.oldestDraft(now);
-  if (!draft) return { slot: id, status: 'empty' };
+  if (!draft) return { slot: day, status: 'empty' };
   const { title, date } = draft.row;
-  if (!apply) return { slot: id, status: 'preview', title, date };
+  if (!apply) return { slot: day, status: 'preview', title, date };
   await app.publish(draft, (send) =>
-    state.commit({ kind: 'publish', id, day: id, job, detail: title }, send));
-  return { slot: id, status: 'published', title, date };
+    state.commit({ kind: 'publish', id, day, job, detail: title }, send));
+  return { slot: day, status: 'published', title, date };
 }
 
 export async function act(app, state, kind, detail, post, { day, job, message }) {
@@ -123,7 +124,7 @@ async function runEngagementPost(app, state, day, job, selected, maxPages, detai
       const verified = kind === 'like'
         ? (await app.verifyLikes([{ ...post, id }])).has(id)
         : await app.verifyComment({ ...post, id }, previous.detail);
-      if (!verified) throw new Error(`帖子 ${id} 的${kind === 'like' ? '点赞' : '评论'}仍待确认`);
+      if (!verified) throw new PostInteractionError(`${kind === 'like' ? '点赞' : '评论'}仍待确认`);
       state.confirm(kind, id);
       detail = undefined;
       continue;
@@ -135,19 +136,30 @@ async function runEngagementPost(app, state, day, job, selected, maxPages, detai
     }
     if (previous || detail?.id !== id || detail.unsupported
       || !await act(app, state, kind, detail, post, { day, job, message })) {
-      if (hasProgress()) throw new Error(`无法继续处理已选帖子 ${id}`);
+      if (hasProgress()) throw new PostInteractionError('无法继续处理已选帖子');
       state.discardEngagementPost(day, job, id);
-      return false;
+      return 'unavailable';
     }
     if (kind === 'like') {
-      if (!await app.verifyLike(detail, post)) throw new Error(`帖子 ${id} 的点赞待确认`);
+      if (!await app.verifyLike(detail, post)) throw new PostInteractionError('点赞待确认');
       state.confirm(kind, id);
     } else {
       detail = undefined;
     }
   }
   state.completeEngagementPost(day, job, id);
-  return true;
+  return 'done';
+}
+
+async function tryEngagementPost(app, state, day, job, selected, maxPages, detail) {
+  try {
+    return await runEngagementPost(app, state, day, job, selected, maxPages, detail);
+  } catch (error) {
+    if (!(error instanceof PostInteractionError) && !targetStillMoving(error)) throw error;
+    state.discardEngagementPost(day, job, selected.id);
+    console.error(`任务 ${job}：跳过异常帖子 ${selected.id}（${error.message}）`);
+    return 'skipped';
+  }
 }
 
 async function runEngagement(app, state, day, job, task, draftComment) {
@@ -157,7 +169,7 @@ async function runEngagement(app, state, day, job, task, draftComment) {
   const selected = state.activeEngagementPost(day, job);
   if (selected) {
     visited.add(selected.card);
-    await runEngagementPost(app, state, day, job, selected, task.maxPages);
+    await tryEngagementPost(app, state, day, job, selected, task.maxPages);
   }
   const needsLike = task.actions.includes('like');
   const needsComment = task.actions.includes('comment');
@@ -187,10 +199,10 @@ async function runEngagement(app, state, day, job, task, draftComment) {
           if (!needsComment || message) {
             state.selectEngagementPost(day, job, post, detail.id, task.actions, message);
             const selected = { ...post, card: post.id, id: detail.id, actions: task.actions, message };
-            const complete = await runEngagementPost(app, state, day, job, selected, task.maxPages, detail);
+            const result = await tryEngagementPost(app, state, day, job, selected, task.maxPages, detail);
             if (atLimit()) return;
-            // Comment verification leaves the source listing.
-            if (complete && needsComment) continue scan;
+            // Verification may leave the listing open on the profile instead.
+            if (result === 'skipped' || (result === 'done' && needsComment)) continue scan;
           }
         }
         await app.backTo(source);
@@ -200,8 +212,7 @@ async function runEngagement(app, state, day, job, task, draftComment) {
   }
 }
 
-function engagementProgress(state, day, task) {
-  const job = jobName(task.id);
+function engagementProgress(state, day, task, job) {
   return {
     posts: { ...state.engagementPostCounts(day, job), target: task.postCount },
     like: state.count(day, job, 'like'),
@@ -209,14 +220,17 @@ function engagementProgress(state, day, task) {
   };
 }
 
-export async function engage(app, state, day, task, draftComment = generateComment) {
-  const job = jobName(task.id);
+async function engageJob(app, state, day, task, job, draftComment = generateComment) {
   if (state.phase(day, job) !== 'done') {
     state.phase(day, job, 'engage');
     await runEngagement(app, state, day, job, task, draftComment);
     state.phase(day, job, 'done');
   }
-  return { id: task.id, desc: task.desc, job, day, ...engagementProgress(state, day, task) };
+  return { id: task.id, desc: task.desc, job, day, ...engagementProgress(state, day, task, job) };
+}
+
+export function engage(app, state, day, task, draftComment) {
+  return engageJob(app, state, day, task, jobName(task.id), draftComment);
 }
 
 function engagementWindow(state, task, now, since) {
@@ -246,23 +260,28 @@ export function scheduleStatus(state, config, now = new Date()) {
       const due = slot.day >= since && state.phase(slot.day, job) !== 'done'
         && state.action('publish', slot.day)?.status !== 'done';
       const runDay = pending?.day ?? (due ? slot.day : day);
-      const phase = state.phase(runDay, job) ?? null;
-      const actionStatus = state.action('publish', runDay)?.status ?? null;
+      const manual = state.latestManualRun(runDay, job);
+      const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
+      const actionStatus = state.action('publish', manual?.name ?? runDay)?.status ?? null;
       let status = 'upcoming';
       if (pending) status = 'pending-confirmation';
       else if (phase === 'done' || actionStatus === 'done') status = 'done';
+      else if (manual) status = 'resumable';
       else if (due) status = 'due';
-      return { ...task, day: runDay, status, phase, actionStatus };
+      return { ...task, day: runDay, status, phase, actionStatus, manualRun: manual?.name };
     }
 
     const window = engagementWindow(state, task, now, since);
     const runDay = window.due ? window.day : day;
-    const phase = state.phase(runDay, job) ?? null;
+    const manual = state.latestManualRun(runDay, job);
+    const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
     let status = 'upcoming';
     if (phase === 'done') status = 'done';
+    else if (manual) status = 'resumable';
     else if (window.due) status = phase ? 'resumable' : 'due';
     else if (window.day === day) status = phase ? 'expired' : 'missed';
-    return { ...task, day: runDay, status, phase, progress: engagementProgress(state, runDay, task) };
+    return { ...task, day: runDay, status, phase, manualRun: manual?.name,
+      progress: engagementProgress(state, runDay, task, manual?.name ?? job) };
   });
   return {
     checkedAt: `${day} ${time}`,
@@ -271,6 +290,53 @@ export function scheduleStatus(state, config, now = new Date()) {
     pendingPublish: pending ? { day: pending.day, title: pending.detail } : null,
     tasks,
   };
+}
+
+async function publishTask(state, options, task, day, now, openApp = withApp, manualJob) {
+  const job = manualJob ?? jobName(task.id);
+  if (manualJob) state.phase(day, job, 'publish');
+  const result = await openApp(options, (app) => publish(app, state, day, now, true, job, manualJob));
+  state.phase(day, job, 'done');
+  return { id: task.id, desc: task.desc, ...result };
+}
+
+export async function runTaskNow(state, options, task, { now = new Date(), openApp = withApp, rerunId } = {}) {
+  const [current] = scheduleStatus(state, { schedule: [task] }, now).tasks;
+  const baseJob = jobName(task.id);
+  const requestedJob = rerunId && `manual:${baseJob}:${rerunId}`;
+  const previous = requestedJob && state.manualRun(requestedJob);
+  if (previous?.phase === 'done' || (requestedJob && state.action('publish', requestedJob)?.status === 'done')) {
+    return { status: 'already-handled' };
+  }
+  if (current.status === 'pending-confirmation') throw new Error('请先核实上一次草稿发布的结果。');
+  if (current.status === 'done' && !requestedJob) return { status: 'already-handled' };
+
+  const manualJob = current.status === 'done' ? requestedJob : current.manualRun;
+  if (task.type === 'publish') return publishTask(state, options, task, current.day, now, openApp, manualJob);
+  return openApp(options, (app) => engageJob(app, state, current.day, task, manualJob ?? baseJob));
+}
+
+export async function runAllTasks(state, options, schedule, { rerunId, openApp = withApp }) {
+  if (!state.claimTaskBatch(rerunId)) throw new BatchAlreadyStarted('这一批任务已经提交，请查看任务进度。');
+  const results = [];
+  let publicationNeedsReview = false;
+
+  for (const task of schedule) {
+    const identity = { id: task.id, desc: task.desc };
+    if (publicationNeedsReview) {
+      results.push({ ...identity, status: 'skipped', error: '上一项发布待确认，批量执行已停止。' });
+      continue;
+    }
+    const canPublish = task.type === 'publish' && !state.pendingPublish();
+    try {
+      const result = await runTaskNow(state, options, task, { rerunId, openApp });
+      results.push({ ...identity, ...result });
+    } catch (error) {
+      results.push({ ...identity, status: 'failed', error: error.message });
+    }
+    publicationNeedsReview = canPublish && Boolean(state.pendingPublish());
+  }
+  return { results };
 }
 
 export async function tick(state, options, config, now = new Date()) {
@@ -285,14 +351,12 @@ export async function tick(state, options, config, now = new Date()) {
     const { id, desc } = publication;
     if (slot.day >= since && state.phase(slot.day, job) !== 'done') {
       try {
-        const result = await withApp(options, (app) => publish(app, state, slot.day, now, true, job));
-        output.push({ id, desc, ...result });
-        state.phase(slot.day, job, 'done');
+        output.push(await publishTask(state, options, publication, slot.day, now));
       } catch (error) {
         output.push({ id, desc, job, slot: slot.day, error: error.message });
       }
     }
-    if (state.pendingPublish()?.day === day && state.phase(day, job) !== 'done') return output;
+    if (state.pendingPublish()?.day === day) return output;
     const nextPublicationAt = slot.start + 86_400_000;
     const nextDay = clock(new Date(nextPublicationAt)).day;
     if (publication.yieldBeforeSeconds && state.phase(nextDay, job) !== 'done') {

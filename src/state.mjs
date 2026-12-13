@@ -63,6 +63,10 @@ export class State {
     return this.db.prepare('SELECT value FROM setting WHERE name = ?').get(name)?.value;
   }
 
+  claimTaskBatch(id) {
+    return this.db.prepare('INSERT OR IGNORE INTO setting VALUES (?, ?)').run(`task_batch:${id}`, 'started').changes === 1;
+  }
+
   remember({ id, source, title, author }) {
     this.db.prepare('INSERT OR IGNORE INTO target VALUES (?, ?, ?, ?)').run(id, source, title, author);
   }
@@ -74,6 +78,16 @@ export class State {
   phase(day, name, phase) {
     if (phase) this.db.prepare('INSERT OR REPLACE INTO job VALUES (?, ?, ?)').run(day, name, phase);
     return this.db.prepare('SELECT phase FROM job WHERE day = ? AND name = ?').get(day, name)?.phase;
+  }
+
+  latestManualRun(day, job) {
+    return this.db.prepare(`
+      SELECT name, phase FROM job WHERE day = ? AND name GLOB ? ORDER BY rowid DESC LIMIT 1
+    `).get(day, `manual:${job}:*`);
+  }
+
+  manualRun(name) {
+    return this.db.prepare('SELECT day, phase FROM job WHERE name = ?').get(name);
   }
 
   attempted(kind, ...ids) {

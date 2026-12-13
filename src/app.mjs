@@ -25,6 +25,8 @@ export function targetStillMoving(error) {
   return error.reason === 'target_still_moving' && error.dispatched === 'no';
 }
 
+export class PostInteractionError extends Error {}
+
 function scrollNoProgress(error) {
   return ['scroll_edge_no_progress', 'scroll_no_progress'].includes(error.reason);
 }
@@ -570,9 +572,11 @@ export class App {
       const readable = screen.nodes.some((node) => historySource.test(label(node))
         || /^(?:暂无评论|还没有评论|暂无评论记录)$/u.test(label(node)));
       if (refresh?.settle?.settled !== true || !readable) {
-        throw new Error('评论历史刷新后未稳定加载，无法确认');
+        throw new PostInteractionError('评论历史刷新后未稳定加载，无法确认');
       }
-      if (!atTop && !screen.nodes.some(profileHeader)) throw new Error('无法确认已看到评论历史顶部');
+      if (!atTop && !screen.nodes.some(profileHeader)) {
+        throw new PostInteractionError('无法确认已看到评论历史顶部');
+      }
     }
     return false;
   }
@@ -594,10 +598,10 @@ export class App {
             continue;
           }
           if (await this.verifyComment(post, message)) return;
-          throw new Error('发送结果待确认', { cause: error });
+          throw new PostInteractionError('发送结果待确认', { cause: error });
         }
         if (await this.verifyComment(post, message)) return;
-        throw new Error('已点击发送，评论历史暂未确认');
+        throw new PostInteractionError('已点击发送，评论历史暂未确认');
       }
     });
     return true;
