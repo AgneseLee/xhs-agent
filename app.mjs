@@ -21,6 +21,14 @@ const historySource = /^来自(?:笔记|视频)\s*[·・]\s*(.+)$/u;
 const likedCard = /^(?:笔记|视频)[,，](.+?)[,，]来自(.+?)[,，][^,，]*赞(?:[,，]|$)/u;
 const profileHeader = (node) => /^头像[,，]/u.test(label(node));
 
+export function targetStillMoving(error) {
+  return error.reason === 'target_still_moving' && error.dispatched === 'no';
+}
+
+function scrollNoProgress(error) {
+  return ['scroll_edge_no_progress', 'scroll_no_progress'].includes(error.reason);
+}
+
 function noteTitleMatches(first, second) {
   const a = normalize(first);
   const b = normalize(second);
@@ -64,7 +72,8 @@ export class Screen {
 function historyTitleMatches(title, displayed) {
   // Search cards can append tags that the profile history omits from the note title.
   const titleWithoutTags = title.split(/[#＃]/u, 1)[0];
-  return normalize(titleWithoutTags) === normalize(displayed) || noteTitleMatches(title, displayed);
+  const visibleTitle = displayed.replace(/(?:\.{3,}|…+)$/u, '').trimEnd();
+  return normalize(titleWithoutTags) === normalize(displayed) || noteTitleMatches(title, visibleTitle);
 }
 
 function videoLike(screen) {
@@ -87,13 +96,16 @@ function videoLike(screen) {
   return count === null ? null : { toggle: { ...heart, selected: icon.selected }, count };
 }
 
-export function historyContains(screen, title, message) {
-  return screen.nodes.some((note) => {
-    const linkedTitle = historySource.exec(label(note))?.[1];
-    if (!linkedTitle || !historyTitleMatches(title, linkedTitle)) return false;
-    const row = screen.parent(note);
+function historyNotes(screen, message) {
+  return screen.nodes.filter((note) => {
+    const row = historySource.test(label(note)) && screen.parent(note);
     return row && screen.descendants(row).some((node) => isText(node) && exact(message)(node));
   });
+}
+
+export function historyContains(screen, title, message) {
+  return historyNotes(screen, message)
+    .some((note) => historyTitleMatches(title, historySource.exec(label(note))[1]));
 }
 
 export function likesInProfile(screen, targets) {
@@ -122,8 +134,10 @@ function commentButton(screen, message) {
       Math.abs(node.rect[key] - bounds[key]) <= 2), '发送评论按钮');
 }
 
+const searchResultsTab = (node) => node.selected && ['综合', '全部'].includes(label(node));
+
 function showsSearchResults(screen, keyword) {
-  if (!screen.nodes.some((node) => node.selected && exact('综合')(node))) return false;
+  if (!screen.nodes.some(searchResultsTab)) return false;
   const clear = screen.nodes.find((node) => node.kind === 'image' && exact('全部删除')(node));
   return Boolean(clear && screen.nodes.some((node) => node.parentIndex === clear.parentIndex
     && node.index < clear.index && node.kind === 'text' && node.hittable && exact(keyword)(node)));
@@ -306,7 +320,7 @@ export class App {
   }
 
   async source(source) {
-    let screen = await this.home();
+    let screen = await this.home(undefined, true);
     const search = (node) => node.kind === 'button' && exact('搜索')(node);
     if (source === 'home') {
       const discovery = (node) => node.kind === 'actionbar$tab' && exact('发现')(node);
@@ -319,14 +333,26 @@ export class App {
     const input = screen.one((node) => node.editable && label(node).startsWith('搜索'), '搜索输入框');
     await this.run('fill', screen.ref(input), source, '--settle');
     await this.run('press', 'role=button label="搜索"', '--settle');
-    await this.run('wait', 'label="综合" selected=true', '8000');
     screen = await this.snapshot();
+    const deadline = Date.now() + 8_000;
+    while (!screen.nodes.some(searchResultsTab) && Date.now() < deadline) {
+      await delay(250);
+      screen = await this.snapshot();
+    }
     if (!showsSearchResults(screen, source)) throw new Error(`无法确认搜索结果页关键词「${source}」`);
     return screen;
   }
 
   async *pages(source, limit, screen = undefined) {
     screen ??= await this.source(source);
+    if (source !== 'home') {
+      // Search can show its selected tab before the first cards are loaded.
+      const deadline = Date.now() + 4_000;
+      while (!cards(screen, source).length && Date.now() < deadline) {
+        await delay(250);
+        screen = await this.snapshot();
+      }
+    }
     const visited = new Set();
     for (let i = 0; i < limit; i++) {
       const posts = cards(screen, source);
@@ -340,7 +366,7 @@ export class App {
     }
   }
 
-  async locatePost({ source, id }) {
+  async locatePost({ source, id }, pageLimit = 25) {
     let screen = await this.snapshot();
     if (showsSource(screen, source)) {
       const visible = cards(screen, source).find((post) => post.id === id);
@@ -349,14 +375,14 @@ export class App {
       try {
         await this.run('scroll', 'top', '--settle');
       } catch (error) {
-        if (!['scroll_edge_no_progress', 'scroll_no_progress'].includes(error.reason)) throw error;
+        if (!scrollNoProgress(error)) throw error;
       }
       screen = await this.snapshot();
       if (!showsSource(screen, source)) screen = undefined;
     } else {
       screen = undefined;
     }
-    for await (const posts of this.pages(source, 25, screen)) {
+    for await (const posts of this.pages(source, pageLimit, screen)) {
       const match = posts.find((post) => post.id === id);
       if (match) return match;
     }
@@ -364,16 +390,24 @@ export class App {
   }
 
   async detail(post) {
-    const screen = await this.snapshot();
-    const matches = cards(screen, post.source).filter((candidate) => candidate.id === post.id);
-    if (matches.length !== 1) return null;
-    const titles = screen.nodes.filter((node) => isText(node) && exact(post.title)(node));
-    if (post.source !== 'home' && titles.length === 1) {
-      await this.run('press', `label=${JSON.stringify(post.title)}`, '--settle');
-    } else {
-      await this.press(screen, matches[0].node);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const screen = await this.snapshot();
+      const matches = cards(screen, post.source).filter((candidate) => candidate.id === post.id);
+      if (matches.length !== 1) return null;
+      const titles = screen.nodes.filter((node) => isText(node) && exact(post.title)(node));
+      try {
+        if (post.source !== 'home' && titles.length === 1) {
+          await this.run('press', `label=${JSON.stringify(post.title)}`, '--settle');
+        } else {
+          await this.press(screen, matches[0].node);
+        }
+      } catch (error) {
+        if (attempt || !targetStillMoving(error)) throw error;
+        await delay(350);
+        continue;
+      }
+      return this.readDetail(await this.snapshot(), post);
     }
-    return this.readDetail(await this.snapshot(), post);
   }
 
   readDetail(detail, post) {
@@ -397,12 +431,25 @@ export class App {
   }
 
   async sendLike(detail, commit, post) {
-    if (!detail.toggle || liked(detail.toggle)) return false;
+    if (!this.canLike(detail)) return false;
     await new Promise((resolve) => setTimeout(resolve, LIKE_VIEW_MS));
     const current = this.readDetail(await this.snapshot(), post);
-    if (current.id !== detail.id || !current.toggle || liked(current.toggle)) return false;
+    if (current.id !== detail.id || !this.canLike(current)) return false;
     await commit(() => this.press(current.screen, current.toggle));
     return true;
+  }
+
+  canLike(detail) {
+    return Boolean(detail.toggle && !liked(detail.toggle));
+  }
+
+  canComment(detail) {
+    return detail.screen.nodes.some(composer);
+  }
+
+  async verifyLike(detail, post) {
+    const current = this.readDetail(await this.snapshot(), post);
+    return current.id === detail.id && Boolean(liked(current.toggle));
   }
 
   async verifyLikes(targets) {
@@ -472,12 +519,21 @@ export class App {
       screen = await this.snapshot();
       screen.one(selected, '已选定评论');
       if (!screen.nodes.some(profileHeader)) {
-        await this.run('scroll', 'top', '--settle');
+        try {
+          await this.run('scroll', 'top', '--settle');
+        } catch (error) {
+          if (!scrollNoProgress(error)) throw error;
+        }
         screen = await this.snapshot();
         screen.one(selected, '已选定评论');
-        if (!screen.nodes.some(profileHeader)) throw new Error('无法确认已看到评论历史顶部');
       }
-      const refresh = await this.run('scroll', 'up', '0.55', '--settle', '--settle-quiet', '1000');
+      const atTop = screen.nodes.some(profileHeader);
+      let refresh;
+      try {
+        refresh = await this.run('scroll', 'up', '0.55', '--settle', '--settle-quiet', '1000');
+      } catch (error) {
+        if (!scrollNoProgress(error)) throw error;
+      }
       try {
         await this.run('wait', `label=${JSON.stringify(message)} editable=false`, '4000');
       } catch (error) {
@@ -486,17 +542,43 @@ export class App {
       screen = await this.snapshot();
       screen.one(selected, '已选定评论');
       if (historyContains(screen, post.title, message)) return true;
+      if (post.author) {
+        const links = historyNotes(screen, message).filter((note) =>
+          normalize(historySource.exec(label(note))[1]) === normalize(`来自${post.author}`));
+        if (links.length === 1 && canPress(links[0])) {
+          await this.press(screen, links[0]);
+          let linked = await this.snapshot();
+          if (!linked.nodes.some(selected)) {
+            const matchesNote = (view) => view.nodes.some(composer)
+              && view.nodes.some(exact(post.author))
+              && view.nodes.some((node) => label(node) && (historyTitleMatches(post.title, label(node))
+                || postId(post.author, label(node)) === post.id));
+            let confirmed = matchesNote(linked);
+            // Some layouts expose only the comments sheet until Back is pressed.
+            if (!confirmed && linked.nodes.some((node) => /^共\s*\d+\s*条评论$/u.test(label(node)))
+              && linked.nodes.some((node) => isText(node) && exact(message)(node))) {
+              await this.run('back', '--settle');
+              linked = await this.snapshot();
+              if (linked.nodes.some(selected)) return false;
+              confirmed = matchesNote(linked);
+            }
+            await this.run('back', '--settle');
+            return confirmed;
+          }
+        }
+      }
       const readable = screen.nodes.some((node) => historySource.test(label(node))
         || /^(?:暂无评论|还没有评论|暂无评论记录)$/u.test(label(node)));
-      if (refresh.settle?.settled !== true || !readable) {
+      if (refresh?.settle?.settled !== true || !readable) {
         throw new Error('评论历史刷新后未稳定加载，无法确认');
       }
+      if (!atTop && !screen.nodes.some(profileHeader)) throw new Error('无法确认已看到评论历史顶部');
     }
     return false;
   }
 
   async sendComment(detail, post, message, commit) {
-    if (!detail.screen.nodes.some(composer)) return false;
+    if (!this.canComment(detail)) return false;
     let send = await this.prepareComment(detail, message, post);
     await commit(async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -524,7 +606,7 @@ export class App {
   async backTo(source) {
     let screen = await this.snapshot();
     for (let i = 0; i < 4; i++) {
-      if (source === 'home' ? screen.nodes.some(isTab('首页')) : screen.nodes.some(exact('综合'))) return;
+      if (showsSource(screen, source)) return;
       await this.run('back', '--settle');
       screen = await this.snapshot();
     }

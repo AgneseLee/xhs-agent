@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 
 const configFile = new URL('./config.json', import.meta.url);
-const topics = ['rabbit', 'duck', 'cat'];
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string' && Boolean(value.trim());
 const isInteger = (value, min, max = Number.MAX_SAFE_INTEGER) =>
@@ -40,21 +39,27 @@ export function loadConfig(file = configFile) {
       continue;
     }
 
-    const { actions, keywords, startWindowMinutes, runWindowMinutes } = task;
-    requireConfig(isObject(actions) && Object.keys(actions).every((kind) => ['like', 'comment'].includes(kind))
-      && Object.values(actions).every((limit) => isInteger(limit, 0))
-      && Object.values(actions).some((limit) => limit > 0), `${field}.actions`, '必须为 like 或 comment 配置正整数数量');
-    requireConfig(isInteger(task.minLikes, 0), `${field}.minLikes`, '必须是非负整数');
-    requireConfig(isInteger(task.maxPages, 1), `${field}.maxPages`, '必须是正整数');
+    const {
+      actions, keyword, postCount,
+      minLikes = 100, maxPages = 30, startWindowMinutes = 10, runWindowMinutes = 60,
+    } = task;
+    requireConfig(Array.isArray(actions) && actions.length > 0
+      && actions.every((kind) => ['like', 'comment'].includes(kind))
+      && new Set(actions).size === actions.length, `${field}.actions`, '必须是由 like、comment 组成的非空数组，动作不能重复');
+    requireConfig(isInteger(postCount, 1), `${field}.postCount`, '必须是正整数');
+    requireConfig(isInteger(minLikes, 0), `${field}.minLikes`, '必须是非负整数');
+    requireConfig(isInteger(maxPages, 1), `${field}.maxPages`, '必须是正整数');
     requireConfig(isInteger(startWindowMinutes, 1, 1_440), `${field}.startWindowMinutes`, '必须在 1–1440 分钟之间');
     requireConfig(isInteger(runWindowMinutes, startWindowMinutes, 1_440),
       `${field}.runWindowMinutes`, '必须大于等于启动窗口且小于等于 1440 分钟');
+    requireConfig(!Object.hasOwn(task, 'keywords'), `${field}.keywords`, '已改为单个 keyword');
     if (task.type === 'search') {
-      requireConfig(isObject(keywords) && Object.keys(keywords).length > 0
-        && Object.entries(keywords).every(([word, animal]) => isText(word) && word.trim() === word
-          && word !== 'home' && topics.includes(animal)),
-      `${field}.keywords`, '必须把一个或多个搜索词映射到 rabbit、duck 或 cat');
+      requireConfig(isText(keyword) && keyword.trim() === keyword && keyword !== 'home',
+        `${field}.keyword`, '必须是单个非空搜索词，不能是保留值 home');
+    } else {
+      requireConfig(keyword === undefined, `${field}.keyword`, '只适用于 search');
     }
+    Object.assign(task, { minLikes, maxPages, startWindowMinutes, runWindowMinutes });
   }
   return config;
 }

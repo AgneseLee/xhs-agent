@@ -1,6 +1,6 @@
 import { generateComment } from './comment-agent.mjs';
-import { clock, scheduledSlot, topic } from './rules.mjs';
-import { App } from './app.mjs';
+import { clock, scheduledSlot } from './rules.mjs';
+import { App, targetStillMoving } from './app.mjs';
 
 // Preserve the SQLite history for the three original jobs.
 const jobName = (id) => ({ 1: 'search', 2: 'home', 3: 'drafts' })[id] ?? String(id);
@@ -40,7 +40,7 @@ export async function publish(app, state, id, now, apply, job = 'drafts') {
   return { slot: id, status: 'published', title, date };
 }
 
-export async function act(app, state, kind, detail, post, { day, job, animal, message }) {
+export async function act(app, state, kind, detail, post, { day, job, message }) {
   const previous = state.action(kind, detail.id);
   if (previous) {
     if (kind !== 'comment' || previous.status !== 'pending') return false;
@@ -55,7 +55,7 @@ export async function act(app, state, kind, detail, post, { day, job, animal, me
     const checkpoint = app.checkpoint;
     app.checkpoint = () => {};
     try {
-      const action = { kind, id: detail.id, day, job, topic: animal, detail: message ?? post.title };
+      const action = { kind, id: detail.id, day, job, detail: message ?? post.title };
       if (kind === 'like') {
         state.recordPending(action);
         try {
@@ -108,32 +108,89 @@ export async function likePosts(app, state, targets, day) {
   return { requested: targets.length, confirmed: verified.size, actions };
 }
 
-async function pass(app, state, { day, job, kind, source, quotaTopic, limit, task, draftComment }) {
+async function runEngagementPost(app, state, day, job, selected, maxPages, detail) {
+  const { id, card, title, author, source, actions, message } = selected;
+  const post = { id: card, title, author, source };
+  const hasProgress = () => actions.some((kind) => {
+    const action = state.action(kind, id);
+    return action?.day === day && action.job === job;
+  });
+
+  for (const kind of actions) {
+    const previous = state.action(kind, id);
+    if (previous?.day === day && previous.job === job) {
+      if (previous.status === 'done') continue;
+      const verified = kind === 'like'
+        ? (await app.verifyLikes([{ ...post, id }])).has(id)
+        : await app.verifyComment({ ...post, id }, previous.detail);
+      if (!verified) throw new Error(`帖子 ${id} 的${kind === 'like' ? '点赞' : '评论'}仍待确认`);
+      state.confirm(kind, id);
+      detail = undefined;
+      continue;
+    }
+
+    if (!detail && !previous) {
+      const located = await app.locatePost(post, maxPages);
+      if (located) detail = await app.detail(located);
+    }
+    if (previous || detail?.id !== id || detail.unsupported
+      || !await act(app, state, kind, detail, post, { day, job, message })) {
+      if (hasProgress()) throw new Error(`无法继续处理已选帖子 ${id}`);
+      state.discardEngagementPost(day, job, id);
+      return false;
+    }
+    if (kind === 'like') {
+      if (!await app.verifyLike(detail, post)) throw new Error(`帖子 ${id} 的点赞待确认`);
+      state.confirm(kind, id);
+    } else {
+      detail = undefined;
+    }
+  }
+  state.completeEngagementPost(day, job, id);
+  return true;
+}
+
+async function runEngagement(app, state, day, job, task, draftComment) {
+  const source = task.type === 'search' ? task.keyword : 'home';
   const visited = new Set();
-  const home = source === 'home';
-  const atLimit = () => state.count(day, job, kind, quotaTopic).total >= limit;
+  const atLimit = () => state.engagementPostCounts(day, job).done >= task.postCount;
+  const selected = state.activeEngagementPost(day, job);
+  if (selected) {
+    visited.add(selected.card);
+    await runEngagementPost(app, state, day, job, selected, task.maxPages);
+  }
+  const needsLike = task.actions.includes('like');
+  const needsComment = task.actions.includes('comment');
+
   scan: while (!atLimit()) {
     for await (const posts of app.pages(source, task.maxPages)) {
       for (const post of posts) {
         if (atLimit()) return;
-        if (visited.has(post.id)) continue;
+        if (visited.has(post.id) || state.usedToday(day, post.id)) continue;
         visited.add(post.id);
-        if (home && !topic(post.title)) continue;
-        if (!(post.likes >= task.minLikes)) continue;
-        const detail = await app.detail(post);
+        if (task.minLikes && !(post.likes >= task.minLikes)) continue;
+        let detail;
+        try {
+          detail = await app.detail(post);
+        } catch (error) {
+          if (!targetStillMoving(error)) throw error;
+          console.error(`任务 ${job}：帖子入口未稳定，跳过 ${post.id}`);
+          continue;
+        }
         if (!detail) continue;
-        if (!detail.unsupported && !state.usedToday(day, detail.id)) {
-          const animal = topic(detail.text);
-          const popular = task.minLikes === 0 || (app.likeCount(detail) ?? post.likes) >= task.minLikes;
-          const allowed = home ? Boolean(animal) : animal === quotaTopic;
-          const message = kind === 'comment' && popular && allowed
-            ? await draftComment(detail.text, state.commentTexts(day)) : undefined;
-          if (popular && allowed && (kind === 'like' || message)) {
-            const done = await act(app, state, kind, detail, post, {
-              day, job, animal, message,
-            });
-            // Verification leaves the app on the profile, so rebuild the source listing.
-            if (kind === 'comment' && done) continue scan;
+        const eligible = !detail.unsupported && !state.usedToday(day, detail.id)
+          && !task.actions.some((kind) => state.action(kind, detail.id))
+          && (!task.minLikes || (app.likeCount(detail) ?? post.likes) >= task.minLikes)
+          && (!needsLike || app.canLike(detail)) && (!needsComment || app.canComment(detail));
+        if (eligible) {
+          const message = needsComment ? await draftComment(detail.text, state.commentTexts(day)) : undefined;
+          if (!needsComment || message) {
+            state.selectEngagementPost(day, job, post, detail.id, task.actions, message);
+            const selected = { ...post, card: post.id, id: detail.id, actions: task.actions, message };
+            const complete = await runEngagementPost(app, state, day, job, selected, task.maxPages, detail);
+            if (atLimit()) return;
+            // Comment verification leaves the source listing.
+            if (complete && needsComment) continue scan;
           }
         }
         await app.backTo(source);
@@ -145,42 +202,19 @@ async function pass(app, state, { day, job, kind, source, quotaTopic, limit, tas
 
 function engagementProgress(state, day, task) {
   const job = jobName(task.id);
-  const summary = (animal) => ({
-    like: state.count(day, job, 'like', animal), comment: state.count(day, job, 'comment', animal),
-  });
-  const result = summary();
-  if (task.type === 'search') {
-    result.keywords = Object.fromEntries(Object.entries(task.keywords).map(([word, animal]) => [word, summary(animal)]));
-  }
-  return result;
+  return {
+    posts: { ...state.engagementPostCounts(day, job), target: task.postCount },
+    like: state.count(day, job, 'like'),
+    comment: state.count(day, job, 'comment'),
+  };
 }
 
 export async function engage(app, state, day, task, draftComment = generateComment) {
   const job = jobName(task.id);
-  let phase = state.phase(day, job) ?? state.phase(day, job, task.actions.like ? 'like' : 'comment');
-  const searching = task.type === 'search';
-  const sources = searching ? Object.entries(task.keywords) : [['home', null]];
-  for (const kind of ['like', 'comment']) {
-    if (phase !== kind) continue;
-    if (kind === 'comment') {
-      for (const pending of state.pendingActions(day, job, 'comment')) {
-        if (pending.title && await app.verifyComment(pending, pending.detail)) state.confirm('comment', pending.id);
-      }
-    }
-    const limit = task.actions[kind];
-    if (limit) {
-      for (const [source, quotaTopic] of sources) {
-        await pass(app, state, { day, job, kind, source, quotaTopic, limit, task, draftComment });
-      }
-    }
-    if (kind === 'like') {
-      const pending = state.pendingActions(day, job, 'like');
-      const verified = await app.verifyLikes(pending.filter((post) => post.title && post.author));
-      for (const id of verified) state.confirm('like', id);
-    }
-    if (!state.count(day, job, kind).pending) {
-      phase = state.phase(day, job, kind === 'like' && task.actions.comment ? 'comment' : 'done');
-    }
+  if (state.phase(day, job) !== 'done') {
+    state.phase(day, job, 'engage');
+    await runEngagement(app, state, day, job, task, draftComment);
+    state.phase(day, job, 'done');
   }
   return { id: task.id, desc: task.desc, job, day, ...engagementProgress(state, day, task) };
 }

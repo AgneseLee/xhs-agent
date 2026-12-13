@@ -7,7 +7,7 @@ import { App, Screen, cards, historyContains, likesInProfile } from './app.mjs';
 import { generateComment } from './comment-agent.mjs';
 import { loadConfig } from './config.mjs';
 import { act, dueEngagement, engage, likePosts, publish, scheduleStatus, tick } from './jobs.mjs';
-import { clock, draftTime, likes, scheduledSlot, topic, validComment } from './rules.mjs';
+import { clock, draftTime, likes, scheduledSlot, validComment } from './rules.mjs';
 import { Busy, State } from './state.mjs';
 
 function useState(t) {
@@ -39,8 +39,6 @@ test('like threshold and comments use conservative evidence', () => {
   assert.ok(likes('1.2万') >= 101);
   assert.ok(likes('0.1k') < 101);
   assert.equal(likes('点赞'), null);
-  assert.equal(topic('兔兔缩成一团'), 'rabbit');
-  assert.equal(topic('今天的麻辣兔头'), null);
   assert.equal(validComment('好'.repeat(19)), true);
   assert.equal(validComment('好'.repeat(20)), false);
 });
@@ -106,13 +104,13 @@ test('the second search rejects results with the first keyword still in the sear
   app.press = async () => {};
   app.run = async () => {};
   const form = screen([{ kind: 'text-field', label: '搜索,', ref: 'e2', editable: true }]);
-  const results = (keyword) => screen([
-    { kind: 'text', label: '综合', selected: true },
+  const results = (keyword, tab = '综合') => screen([
+    { kind: 'text', label: tab, selected: true },
     { kind: 'text', label: keyword, index: 5, parentIndex: 4, hittable: true },
     { kind: 'image', label: '全部删除', index: 6, parentIndex: 4 },
     { kind: 'text', label: '鸭子', index: 10, parentIndex: 9, hittable: true },
   ]);
-  const snapshots = [form, results('兔子'), form, results('鸭子')];
+  const snapshots = [form, results('兔子'), form, results('鸭子', '全部')];
   app.snapshot = async () => snapshots.shift();
   await assert.rejects(app.source('鸭子'), /搜索结果页关键词「鸭子」/);
   assert.ok(await app.source('鸭子'));
@@ -150,6 +148,29 @@ test('a targeted action reuses the current results only for the matching keyword
   assert.deepEqual(searches, []);
   assert.equal((await app.locatePost({ ...post, source: '鸭子' })).source, '鸭子');
   assert.deepEqual(searches, ['鸭子']);
+});
+
+test('a search scan waits for the first cards when the tab appears before the feed', async () => {
+  const app = new App();
+  const screen = (nodes) => new Screen({
+    refsGeneration: 1,
+    nodes: nodes.map((node) => ({ ...node, bundleId: 'com.xingin.xhs' })),
+  });
+  app.source = async () => screen([{ kind: 'text', label: '全部', selected: true }]);
+  app.snapshot = async () => screen([
+    { index: 1, kind: 'list' },
+    { index: 2, parentIndex: 1, kind: 'group' },
+    { index: 3, parentIndex: 2, kind: 'group', ref: 'e3', hittable: true },
+    { index: 4, parentIndex: 3, kind: 'text', label: '狗狗日常' },
+    { index: 5, parentIndex: 3, kind: 'group' },
+    { index: 6, parentIndex: 5, kind: 'linearlayoutcompat' },
+    { index: 7, parentIndex: 5, kind: 'linearlayoutcompat' },
+    { index: 8, parentIndex: 6, kind: 'text', label: '作者' },
+    { index: 9, parentIndex: 7, kind: 'text', label: '120' },
+  ]);
+  const pages = [];
+  for await (const posts of app.pages('狗狗', 1)) pages.push(posts.map((post) => post.title));
+  assert.deepEqual(pages, [['狗狗日常']]);
 });
 
 test('resume only reuses the active session on the configured Android phone', async () => {
@@ -213,6 +234,7 @@ test('profile history matches the message and linked note in the same row', () =
     nodes: nodes.map((node) => ({ ...node, bundleId: 'com.xingin.xhs' })),
   });
   assert.equal(historyContains(screen, '宝宝 你就是我亲生的啊…… #小鸭子', '这小鸭宝宝也太可爱了！'), true);
+  assert.equal(historyContains(screen, '宝宝 你就是我亲生的啊 哈哈', '这小鸭宝宝也太可爱了！'), true);
   assert.equal(historyContains(screen, '另一篇鸭子笔记', '这小鸭宝宝也太可爱了！'), false);
   assert.equal(historyContains(screen, '揣手手 #兔子兔子 #兔兔', '好可爱！'), true);
   assert.equal(historyContains(screen, '揣手手的另一只兔 #宠物', '好可爱！'), false);
@@ -369,6 +391,80 @@ test('profile verification pulls to refresh before checking the comment', async 
 
   settled = false;
   await assert.rejects(app.verifyComment(post, '没发过'), /刷新后未稳定加载/);
+
+  const withoutHeader = Object.assign(Object.create(Screen.prototype), screen, {
+    nodes: screen.nodes.filter((node) => node.index !== 3),
+  });
+  app.home = async () => withoutHeader;
+  app.snapshot = async () => withoutHeader;
+  app.run = async (command, direction) => {
+    if (command === 'scroll' && direction === 'top') {
+      throw Object.assign(new Error('scroll did not move'), { reason: 'scroll_edge_no_progress' });
+    }
+    return { settle: { settled: true } };
+  };
+  assert.equal(await app.verifyComment(post, '好可爱！'), true);
+  await assert.rejects(app.verifyComment(post, '没发过'), /无法确认已看到评论历史顶部/);
+});
+
+test('an author-only comment history link verifies the note behind the comments sheet', async () => {
+  const app = new App();
+  const message = '耳朵还有售后🐰';
+  const post = { title: '垂耳兔弟弟', author: '兔' };
+  const screen = (nodes) => new Screen({
+    refsGeneration: 1,
+    nodes: nodes.map((node) => ({ ...node, bundleId: 'com.xingin.xhs' })),
+  });
+  const profile = screen([
+    { index: 1, kind: 'group', label: '我' },
+    { index: 2, kind: 'group', label: '已选定评论' },
+    { index: 3, kind: 'image', label: '头像,账户' },
+    { index: 4, kind: 'group' },
+    { index: 5, parentIndex: 4, kind: 'text', label: message },
+    { index: 6, parentIndex: 4, kind: 'text', ref: 'e6', label: '来自笔记·来自兔' },
+  ]);
+  const comments = screen([
+    { kind: 'text', label: '共 2 条评论' },
+    { kind: 'text', label: message },
+  ]);
+  const commands = [];
+  app.home = async () => profile;
+  app.press = async (_, node) => commands.push(node.label);
+  app.run = async (command) => { commands.push(command); return { settle: { settled: true } }; };
+  for (const title of [post.title, '另一篇垂耳兔']) {
+    const note = screen([
+      { kind: 'text', label: title },
+      { kind: 'group', label: post.author },
+      { kind: 'text', label: '说点什么...' },
+    ]);
+    const snapshots = [profile, profile, profile, comments, note];
+    app.snapshot = async () => snapshots.shift();
+    assert.equal(await app.verifyComment(post, message), title === post.title);
+    assert.deepEqual(commands.splice(0), ['我', 'wait', 'scroll', 'wait', '来自笔记·来自兔', 'back', 'back']);
+  }
+});
+
+test('opening a moving card retries with a fresh reference to the same post', async () => {
+  const app = new App();
+  let generation = 0;
+  app.snapshot = async () => new Screen({
+    refsGeneration: ++generation,
+    nodes: [
+      { index: 0, ref: 'e1', label: '笔记  小鸭子 来自作者 101赞', bundleId: 'com.xingin.xhs' },
+      { index: 1, parentIndex: 0, ref: 'e2', hittable: true, bundleId: 'com.xingin.xhs' },
+    ],
+  });
+  const [post] = cards(await app.snapshot(), 'home');
+  const presses = [];
+  app.press = async (screen, node) => {
+    presses.push(screen.ref(node));
+    if (presses.length === 1) {
+      throw Object.assign(new Error('moving'), { reason: 'target_still_moving', dispatched: 'no' });
+    }
+  };
+  app.readDetail = (screen) => screen.generation;
+  assert.equal(await app.detail(post), 4);
+  assert.deepEqual(presses, ['@e2~s2', '@e2~s3']);
 });
 
 test('send waits and reads a fresh button again after a confirmed non-dispatch', async () => {
@@ -520,8 +616,8 @@ test('schedule status reads every task and its progress without advancing it', (
   const config = {
     checkIntervalSeconds: 30,
     schedule: [
-      { ...window, id: 1, type: 'search', starttime: '12:00', keywords: { 兔子: 'rabbit' }, actions: { like: 5 } },
-      { ...window, id: 2, type: 'home', starttime: '18:00', actions: { comment: 10 } },
+      { ...window, id: 1, type: 'search', starttime: '12:00', keyword: '兔子', actions: ['like'], postCount: 5 },
+      { ...window, id: 2, type: 'home', starttime: '18:00', actions: ['comment'], postCount: 10 },
       { id: 3, type: 'publish', starttime: '18:10', yieldBeforeSeconds: 30 },
     ],
   };
@@ -543,7 +639,8 @@ test('schedule status reads every task and its progress without advancing it', (
 
   const report = check('18:11:00');
   assert.deepEqual(report.tasks.map((task) => task.status), ['done', 'resumable', 'pending-confirmation']);
-  assert.equal(report.tasks[0].progress.keywords.兔子.like.done, 1);
+  assert.equal(report.tasks[0].progress.like.done, 1);
+  assert.equal(report.tasks[0].progress.posts.target, 5);
   assert.equal(report.tasks[1].progress.comment.pending, 1);
   assert.equal(report.tasks[2].actionStatus, 'pending');
   assert.deepEqual(report.pendingPublish, { day, title: '一条草稿' });
@@ -551,66 +648,116 @@ test('schedule status reads every task and its progress without advancing it', (
   assert.equal(state.phase(day, 'home'), 'comment');
 });
 
-test('noon likes and comments have separate five-post budgets for each keyword', async (t) => {
-  const { state } = useState(t);
+test('paired search resumes a reserved post across database connections and never sends a pending comment twice', async (t) => {
+  const { dir, state } = useState(t);
   t.after(() => state.close());
+  const day = '2026-12-05';
+  const task = { id: 1, type: 'search', keyword: '狗狗', actions: ['like', 'comment'], postCount: 2,
+    minLikes: 0, maxPages: 2 };
+  const posts = ['a', 'b', 'c'].map((id) => ({
+    id, title: '户外日记' + id, author: '作者', source: '狗狗', likes: null,
+  }));
   const sent = [];
+  let interruptBeforeComment = true;
+  let interrupt = true;
+  let locateCalls = 0;
   const app = {
     checkpoint() {},
-    async *pages(word) {
-      const cues = word === '兔子' ? ['吃播', '不想起床', '揣手'] : ['小碎步', '入水', '澡盆', '嘎嘎'];
-      yield Array.from({ length: word === '兔子' ? 8 : 12 }, (_, index) => ({
-        id: `${word}${index}`, title: word + cues[index % cues.length], author: '示例作者', source: word, likes: 101,
-      }));
+    async *pages(keyword, maxPages) {
+      assert.equal(keyword, task.keyword);
+      assert.equal(maxPages, task.maxPages);
+      yield posts;
     },
-    async detail(post) { return { id: post.id, text: post.id + '\n' + post.title }; },
+    async detail(post) { return { id: 'detail-' + post.id, text: post.title }; },
+    async locatePost(target) {
+      locateCalls++;
+      assert.equal(target.id, 'a');
+      return posts[0];
+    },
     async backTo() {},
-    likeCount() { return 101; },
-    sendLike(detail, commit) { return commit(() => sent.push(['like', detail.id])); },
-    async verifyLikes(posts) {
-      assert.equal(sent.length, 10);
-      assert.equal(posts.length, 10);
-      return new Set(posts.map((post) => post.id));
-    },
-    async sendComment(detail, post, message, commit) {
-      assert.equal(message, '短评' + detail.id);
-      await commit(() => sent.push(['comment', detail.id]));
+    canLike() { return true; },
+    canComment() { return true; },
+    async sendLike(detail, commit) {
+      await commit(() => sent.push(['like', detail.id]));
       return true;
     },
+    async verifyLike() { return true; },
+    async sendComment(detail, post, message, commit) {
+      assert.equal(message, post.title + '短评');
+      if (interruptBeforeComment) throw new Error('评论前连接中断');
+      await commit(() => {
+        sent.push(['comment', detail.id]);
+        if (interrupt) throw new Error('发送后连接中断');
+      });
+      return true;
+    },
+    async verifyComment(post, message) {
+      assert.equal(post.id, 'detail-a');
+      assert.equal(message, '户外日记a短评');
+      return !interrupt;
+    },
   };
-  const draftComment = async (text) => '短评' + text.split('\n')[0];
-  const task = {
-    id: 1, type: 'search', desc: '搜索兔子和鸭子', keywords: { 兔子: 'rabbit', 鸭子: 'duck' },
-    actions: { like: 5, comment: 5 }, minLikes: 101, maxPages: 12,
-  };
-  const result = await engage(app, state, '2026-12-05', task, draftComment);
-  assert.equal(result.keywords.兔子.like.done, 5);
-  assert.equal(result.keywords.鸭子.like.done, 5);
-  assert.equal(result.keywords.兔子.comment.done, 3);
-  assert.equal(result.keywords.鸭子.comment.done, 5);
-  assert.ok(sent.slice(0, 10).every(([kind]) => kind === 'like'));
-  assert.equal(new Set(sent.map(([, id]) => id)).size, sent.length);
+  const draft = async (text) => text + '短评';
+  await assert.rejects(engage(app, state, day, task, draft), /评论前连接中断/);
+  assert.deepEqual(sent, [['like', 'detail-a']]);
+  assert.equal(state.activeEngagementPost(day, 'search').card, 'a');
+  assert.deepEqual({ ...state.engagementPostCounts(day, 'search') }, { done: 0, pending: 1, total: 1 });
+  const resumed = new State(dir);
+  t.after(() => resumed.close());
+  interruptBeforeComment = false;
+  await assert.rejects(engage(app, resumed, day, task, draft), /发送后连接中断/);
+  await assert.rejects(engage(app, resumed, day, task, draft), /评论仍待确认/);
+  assert.deepEqual(sent, [['like', 'detail-a'], ['comment', 'detail-a']]);
+  interrupt = false;
+  const result = await engage(app, resumed, day, task, draft);
+  assert.deepEqual(result.posts, { done: 2, pending: 0, total: 2, target: 2 });
+  assert.deepEqual(sent, [['like', 'detail-a'], ['comment', 'detail-a'], ['like', 'detail-b'], ['comment', 'detail-b']]);
+  assert.equal(locateCalls, 1);
 });
 
-test('home can like more than two cat posts within its configured quota', async (t) => {
+test('comment-first engagement reopens the selected post before liking it', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const day = '2026-12-05';
+  const post = { id: 'card', title: '散步', author: '作者', source: 'home', likes: 0 };
+  const steps = [];
+  const app = {
+    checkpoint() {},
+    async *pages() { yield [post]; },
+    async detail() { return { id: 'detail', text: post.title }; },
+    canLike() { return true; },
+    canComment() { return true; },
+    async sendComment(detail, post, message, commit) { await commit(() => steps.push('comment')); return true; },
+    async locatePost(target) { assert.equal(target.id, post.id); steps.push('locate'); return post; },
+    async sendLike(detail, commit) { await commit(() => steps.push('like')); return true; },
+    async verifyLike() { return true; },
+  };
+  const task = { id: 2, type: 'home', actions: ['comment', 'like'], postCount: 1, minLikes: 0, maxPages: 1 };
+  const result = await engage(app, state, day, task, async () => '散步的短评');
+  assert.deepEqual(steps, ['comment', 'locate', 'like']);
+  assert.equal(result.posts.done, 1);
+});
+
+test('home likes eligible posts regardless of topic', async (t) => {
   const { state } = useState(t);
   t.after(() => state.close());
   const day = '2026-12-05';
   const posts = Array.from({ length: 4 }, (_, index) => ({
-    id: String(index), title: '猫猫日常' + index, author: '作者', source: 'home', likes: 0,
+    id: String(index), title: '旅行日常' + index, author: '作者', source: 'home', likes: 0,
   }));
   const app = {
     checkpoint() {},
     async *pages() { yield posts; },
     async detail(post) { return { id: post.id, text: post.title }; },
     async backTo() {},
-    sendLike(detail, commit) { return commit(() => {}); },
-    async verifyLikes(pending) { return new Set(pending.map((post) => post.id)); },
+    canLike() { return true; },
+    async sendLike(detail, commit) { await commit(() => {}); return true; },
+    async verifyLike() { return true; },
   };
-  const task = { id: 2, type: 'home', actions: { like: 3 }, minLikes: 0, maxPages: 1 };
+  const task = { id: 2, type: 'home', actions: ['like'], postCount: 3, minLikes: 0, maxPages: 1 };
   const result = await engage(app, state, day, task);
   assert.equal(result.like.done, 3);
-  assert.equal(state.count(day, 'home', 'like', 'cat').done, 3);
+  assert.equal(result.posts.done, 3);
   assert.equal(state.action('like', posts[3].id), undefined);
 });
 
@@ -621,7 +768,7 @@ test('an edited schedule can search one keyword and run comments only', async (t
   const day = '2026-12-05';
   const entry = {
     id: 4, starttime: '13:30', desc: '搜索兔子并评论10条帖子', type: 'search',
-    keywords: { 兔子: 'rabbit' }, actions: { comment: 10 }, minLikes: 0, maxPages: 3,
+    keyword: '兔子', actions: ['comment'], postCount: 10, minLikes: 0, maxPages: 3,
     startWindowMinutes: 5, runWindowMinutes: 30,
   };
   writeFileSync(file, JSON.stringify({ checkIntervalSeconds: 15, schedule: [entry] }));
@@ -642,12 +789,14 @@ test('an edited schedule can search one keyword and run comments only', async (t
     },
     async detail(post) { return { id: post.id, text: post.title }; },
     async backTo() {},
+    canComment() { return true; },
     async sendComment(detail, post, message, commit) {
       await commit(() => assert.equal(message, post.title));
       return true;
     },
   };
   const result = await engage(app, state, due.day, due.task, async (text) => text);
+  assert.equal(result.posts.done, 10);
   assert.equal(result.comment.done, 10);
   assert.equal(result.like.total, 0);
   assert.equal(state.phase(day, '4'), 'done');
@@ -655,6 +804,23 @@ test('an edited schedule can search one keyword and run comments only', async (t
 
   writeFileSync(file, JSON.stringify({ checkIntervalSeconds: 15, schedule: [entry, { ...entry, starttime: '14:00' }] }));
   assert.throws(() => loadConfig(file), /schedule\[1\]\.id.*唯一/);
+});
+
+test('optional engagement fields default independently and validate window overrides', (t) => {
+  const { dir, state } = useState(t);
+  t.after(() => state.close());
+  const file = join(dir, 'config.json');
+  const base = { id: 1, type: 'search', starttime: '16:00', desc: '搜索狗狗', keyword: '狗狗',
+    actions: ['like'], postCount: 5 };
+  const read = (overrides) => {
+    writeFileSync(file, JSON.stringify({ checkIntervalSeconds: 30, schedule: [{ ...base, ...overrides }] }));
+    return loadConfig(file).schedule[0];
+  };
+  assert.deepEqual(read({}), { ...base, minLikes: 100, maxPages: 30, startWindowMinutes: 10, runWindowMinutes: 60 });
+  assert.deepEqual(read({ minLikes: 0, maxPages: 12, runWindowMinutes: 45 }),
+    { ...base, minLikes: 0, maxPages: 12, startWindowMinutes: 10, runWindowMinutes: 45 });
+  assert.throws(() => read({ startWindowMinutes: 61 }), /runWindowMinutes/);
+  assert.throws(() => read({ minLikes: null }), /minLikes/);
 });
 
 test('tick yields only at the configured publication time and uses that slot for publishing', async (t) => {

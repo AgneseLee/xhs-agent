@@ -3,35 +3,29 @@
   "schedule": [
     {
       "id": 1,
-      "starttime": "12:00",
-      "desc": "搜索兔子和鸭子，每个主题点赞 5 条、评论 5 条",
+      "starttime": "16:12",
+      "desc": "搜索兔子，点赞并评论 5 篇",
       "type": "search",
-      "keywords": {
-        "兔子": "rabbit",
-        "鸭子": "duck"
-      },
-      "actions": {
-        "like": 5,
-        "comment": 5
-      },
-      "minLikes": 101,
-      "maxPages": 12,
-      "startWindowMinutes": 10,
-      "runWindowMinutes": 60
+      "keyword": "兔子",
+      "actions": ["like", "comment"],
+      "postCount": 5
+    },
+    {
+      "id": 5,
+      "starttime": "16:12",
+      "desc": "搜索鸭子，点赞并评论 5 篇",
+      "type": "search",
+      "keyword": "鸭子",
+      "actions": ["like", "comment"],
+      "postCount": 5
     },
     {
       "id": 2,
-      "starttime": "18:00",
-      "desc": "首页动物帖点赞 10 条、评论 10 条",
+      "starttime": "16:22",
+      "desc": "首页点赞并评论 10 篇",
       "type": "home",
-      "actions": {
-        "like": 10,
-        "comment": 10
-      },
-      "minLikes": 0,
-      "maxPages": 30,
-      "startWindowMinutes": 10,
-      "runWindowMinutes": 60
+      "actions": ["like", "comment"],
+      "postCount": 10
     },
     {
       "id": 3,
@@ -42,17 +36,11 @@
     },
     {
       "id": 4,
-      "starttime": "14:00",
-      "desc": "首页动物帖点赞 10 条、评论 10 条",
+      "starttime": "16:00",
+      "desc": "首页点赞并评论 10 篇",
       "type": "home",
-      "actions": {
-        "like": 10,
-        "comment": 10
-      },
-      "minLikes": 0,
-      "maxPages": 30,
-      "startWindowMinutes": 10,
-      "runWindowMinutes": 60
+      "actions": ["like", "comment"],
+      "postCount": 10
     }
   ]
 }

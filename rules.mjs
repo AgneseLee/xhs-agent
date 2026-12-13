@@ -37,14 +37,6 @@ export function likes(label) {
   return displayed;
 }
 
-export function topic(text) {
-  if (/烤鸭|鸭脖|盐水鸭|周黑鸭|卤鸭|啤酒鸭|鸭肉|鸭血|兔头|兔肉|手撕兔|麻辣兔/u.test(text)) return null;
-  if (/兔子|兔兔|小兔|兔叽|兔宝|侏儒兔|垂耳兔|养兔|🐰|🐇/u.test(text)) return 'rabbit';
-  if (/鸭子|小鸭|鸭鸭|柯尔鸭|宠物鸭|鸭崽|养鸭|🦆/u.test(text)) return 'duck';
-  if (/猫咪|猫猫|小猫|养猫|奶猫|橘猫|喵|🐈|🐱/u.test(text)) return 'cat';
-  return null;
-}
-
 export function validComment(text) {
   const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' });
   return typeof text === 'string' && text === text.trim() && !/[\r\n]/u.test(text)

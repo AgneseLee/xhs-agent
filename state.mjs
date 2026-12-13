@@ -9,6 +9,9 @@ export class State {
     const filename = resolve(directory, 'state.sqlite');
     if (readOnly && existsSync(filename)) {
       this.db = new DatabaseSync(filename, { readOnly: true });
+      this.hasEngagementPosts = Boolean(this.db.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'engagement_post'",
+      ).get());
       return;
     }
     if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -27,7 +30,13 @@ export class State {
         kind TEXT NOT NULL, id TEXT NOT NULL, day TEXT NOT NULL, job TEXT NOT NULL,
         topic TEXT, detail TEXT, status TEXT NOT NULL, PRIMARY KEY (kind, id)
       );
+      CREATE TABLE IF NOT EXISTS engagement_post (
+        day TEXT NOT NULL, job TEXT NOT NULL, id TEXT NOT NULL, card TEXT NOT NULL,
+        source TEXT NOT NULL, actions TEXT NOT NULL, message TEXT, done INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (day, job, id)
+      );
     `);
+    this.hasEngagementPosts = true;
   }
 
   close() {
@@ -86,12 +95,12 @@ export class State {
       .map((row) => row.detail));
   }
 
-  count(day, job, kind, animal = null) {
+  count(day, job, kind) {
     const rows = this.db.prepare(`
       SELECT status, count(*) AS n FROM action
-      WHERE day = ? AND job = ? AND kind = ? AND (? IS NULL OR topic = ?)
+      WHERE day = ? AND job = ? AND kind = ?
       GROUP BY status
-    `).all(day, job, kind, animal, animal);
+    `).all(day, job, kind);
     const done = rows.find((row) => row.status === 'done')?.n ?? 0;
     const pending = rows.find((row) => row.status === 'pending')?.n ?? 0;
     return { done, pending, total: done + pending };
@@ -103,6 +112,38 @@ export class State {
       FROM action LEFT JOIN target ON target.id = action.id
       WHERE action.day = ? AND action.job = ? AND action.kind = ? AND action.status = 'pending'
     `).all(day, job, kind);
+  }
+
+  selectEngagementPost(day, job, post, id, actions, message) {
+    this.remember(post);
+    this.db.prepare(`
+      INSERT INTO engagement_post (day, job, id, card, source, actions, message) VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(day, job, id, post.id, post.source, JSON.stringify(actions), message ?? null);
+  }
+
+  activeEngagementPost(day, job) {
+    const row = this.db.prepare(`
+      SELECT p.*, t.title, t.author FROM engagement_post p JOIN target t ON t.id = p.card
+      WHERE p.day = ? AND p.job = ? AND p.done = 0
+    `).get(day, job);
+    return row && { ...row, actions: JSON.parse(row.actions) };
+  }
+
+  engagementPostCounts(day, job) {
+    if (!this.hasEngagementPosts) return { done: 0, pending: 0, total: 0 };
+    return this.db.prepare(`
+      SELECT count(*) FILTER (WHERE done = 1) AS done,
+        count(*) FILTER (WHERE done = 0) AS pending, count(*) AS total
+      FROM engagement_post WHERE day = ? AND job = ?
+    `).get(day, job);
+  }
+
+  completeEngagementPost(day, job, id) {
+    this.db.prepare('UPDATE engagement_post SET done = 1 WHERE day = ? AND job = ? AND id = ?').run(day, job, id);
+  }
+
+  discardEngagementPost(day, job, id) {
+    this.db.prepare('DELETE FROM engagement_post WHERE day = ? AND job = ? AND id = ? AND done = 0').run(day, job, id);
   }
 
   recordPending({ kind, id, day, job, topic: animal = null, detail = null }) {
