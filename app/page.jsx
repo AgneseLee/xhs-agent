@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { TaskForm, taskTypes } from './task-form.jsx';
+import { sortTasksByStartTime } from './task-order.mjs';
 
 const statuses = {
   upcoming: '待开始',
@@ -124,6 +125,7 @@ function runResultText(result) {
 
 export default function ConsolePage() {
   const [snapshot, setSnapshot] = useState(null);
+  const [sortByStartTime, setSortByStartTime] = useState(true);
   const [progress, setProgress] = useState(null);
   const [progressError, setProgressError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -169,6 +171,7 @@ export default function ConsolePage() {
   }, []);
 
   const tasks = snapshot?.config.schedule ?? [];
+  const visibleTasks = sortByStartTime ? sortTasksByStartTime(tasks) : tasks;
   const progressById = new Map(progress?.tasks.map((task) => [task.id, task]));
   const completed = tasks.filter((task) => progressById.get(task.id)?.status === 'done').length;
   const busy = loading || saving;
@@ -237,7 +240,7 @@ export default function ConsolePage() {
     const publication = tasks.some((task) => task.type === 'publish') ? '\n列表包含草稿发布。' : '';
     if (!window.confirm(`按列表顺序执行全部 ${tasks.length} 项任务？\n已完成的开启新一轮，未完成的接续进度。${publication}`)) return;
 
-    await submitRun({ all: true, rerunId: crypto.randomUUID() }, 'all');
+    await submitRun({ all: true, sortByStartTime, rerunId: crypto.randomUUID() }, 'all');
   }
 
   async function submitRun(selection, runningTask) {
@@ -299,6 +302,11 @@ export default function ConsolePage() {
               ? `进度更新于 ${progress.checkedAt}（北京时间）`
               : '等待进度数据'}</span>
             <div className="panel-actions">
+              <select aria-label="任务排序" value={sortByStartTime ? 'starttime' : 'config'}
+                onChange={(event) => setSortByStartTime(event.target.value === 'starttime')}>
+                <option value="starttime">按开始时间（从早到晚）</option>
+                <option value="config">按配置顺序（可手动调整）</option>
+              </select>
               <button className="refresh" disabled={busy} onClick={() => loadTasks()}>重新读取配置</button>
               <button className="primary" disabled={busy || running !== null || !tasks.length} onClick={runAll}>
                 {running === 'all' ? '批量执行中…' : '重新执行列表全部任务'}
@@ -307,9 +315,9 @@ export default function ConsolePage() {
           </div>
           <div className="table-scroll">
             <table>
-              <thead><tr><th>任务</th><th>开始时间</th><th>状态</th><th>进度</th><th>操作</th></tr></thead>
+              <thead><tr><th>任务</th><th aria-sort={sortByStartTime ? 'ascending' : undefined}>开始时间</th><th>状态</th><th>进度</th><th>操作</th></tr></thead>
               <tbody>
-                {tasks.map((task, index) => {
+                {visibleTasks.map((task, index) => {
                   const latest = progressById.get(task.id);
                   const current = latest?.type === task.type ? latest : undefined;
                   const isRunning = running === task.id;
@@ -326,8 +334,10 @@ export default function ConsolePage() {
                       <td><Progress task={task} current={current} /></td>
                       <td>
                         <div className="row-actions">
-                          <button className="icon-button" aria-label={`上移 ${task.desc}`} title="上移" disabled={busy || index === 0} onClick={() => moveTask(index, -1)}>↑</button>
-                          <button className="icon-button" aria-label={`下移 ${task.desc}`} title="下移" disabled={busy || index === tasks.length - 1} onClick={() => moveTask(index, 1)}>↓</button>
+                          {!sortByStartTime && <>
+                            <button className="icon-button" aria-label={`上移 ${task.desc}`} title="上移" disabled={busy || index === 0} onClick={() => moveTask(index, -1)}>↑</button>
+                            <button className="icon-button" aria-label={`下移 ${task.desc}`} title="下移" disabled={busy || index === tasks.length - 1} onClick={() => moveTask(index, 1)}>↓</button>
+                          </>}
                           <button className="text-button run-task" aria-label={`立即执行 ${task.desc}`}
                             disabled={busy || running !== null || current?.status === 'pending-confirmation'}
                             onClick={() => runNow(task, current)}>{isRunning ? '执行中…' : '立即执行'}</button>

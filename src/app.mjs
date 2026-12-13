@@ -517,6 +517,7 @@ export class App {
       await this.press(screen, screen.one(isTab('评论'), '评论历史'));
     }
     await this.run('wait', 'label="已选定评论"', '6000');
+    const commentSelector = `label=${JSON.stringify(message)} editable=false`;
     for (let check = 0; check < 2; check++) {
       screen = await this.snapshot();
       screen.one(selected, '已选定评论');
@@ -537,9 +538,11 @@ export class App {
         if (!scrollNoProgress(error)) throw error;
       }
       try {
-        await this.run('wait', `label=${JSON.stringify(message)} editable=false`, '4000');
+        await this.run('wait', commentSelector, '4000');
       } catch (error) {
-        if (error.reason !== 'wait_target_absent') throw error;
+        // A selector timeout can still be followed by a readable history snapshot.
+        if (error.reason !== 'wait_target_absent'
+          && error.message !== `agent-device wait: wait timed out for selector: ${commentSelector}`) throw error;
       }
       screen = await this.snapshot();
       screen.one(selected, '已选定评论');

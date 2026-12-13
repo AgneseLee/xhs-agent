@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { ConfigConflict, loadConfig } from '../../../src/config.mjs';
 import { BatchAlreadyStarted, runAllTasks, runTaskNow } from '../../../src/jobs.mjs';
 import { Busy, State } from '../../../src/state.mjs';
+import { sortTasksByStartTime } from '../../task-order.mjs';
 import { checkLocalRequest, configFile, json } from '../local.js';
 
 export const runtime = 'nodejs';
@@ -32,7 +33,7 @@ export async function POST(request) {
       const device = { binary: process.env.XHS_AGENT_DEVICE, serial: process.env.XHS_SERIAL };
       const runOptions = { rerunId: data.rerunId };
       return json(await state.exclusive(() => all
-        ? runAllTasks(state, device, schedule, runOptions)
+        ? runAllTasks(state, device, data.sortByStartTime === true ? sortTasksByStartTime(schedule) : schedule, runOptions)
         : runTaskNow(state, device, task, runOptions)));
     } finally {
       state.close();

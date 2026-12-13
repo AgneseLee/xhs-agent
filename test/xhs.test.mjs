@@ -372,11 +372,17 @@ test('profile verification pulls to refresh before checking the comment', async 
   const app = new App();
   const commands = [];
   let settled = true;
+  let commentWaitReason = 'wait_deadline_exceeded';
   app.home = async () => screen;
   app.snapshot = async () => screen;
   app.press = async () => {};
   app.run = async (...args) => {
     commands.push(args.slice(0, 2));
+    if (args[0] === 'wait' && args[1].endsWith(' editable=false')) {
+      const error = new Error(`agent-device wait: wait timed out for selector: ${args[1]}`);
+      error.reason = commentWaitReason;
+      throw error;
+    }
     return { settle: { settled } };
   };
   const post = { title: '小鸭子' };
@@ -387,6 +393,7 @@ test('profile verification pulls to refresh before checking the comment', async 
     ['wait', 'label="好可爱！" editable=false'],
   ]);
 
+  commentWaitReason = undefined;
   commands.length = 0;
   assert.equal(await app.verifyComment(post, '没发过'), false);
   assert.deepEqual(commands.slice(1).map(([command]) => command), ['scroll', 'wait', 'scroll', 'wait']);
