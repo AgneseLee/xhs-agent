@@ -64,6 +64,47 @@ export class State {
     return this.db.prepare('SELECT value FROM setting WHERE name = ?').get(name)?.value;
   }
 
+  lastReplyCheck() {
+    const value = this.setting('reply_last_check');
+    return value === undefined ? undefined : Number(value);
+  }
+
+  recordReplyCheck(now) {
+    this.db.prepare("INSERT OR REPLACE INTO setting VALUES ('reply_last_check', ?)").run(String(now));
+  }
+
+  saveReplyNotices(anchor, notices, day) {
+    this.db.exec('BEGIN');
+    try {
+      const insert = this.db.prepare(`
+        INSERT OR IGNORE INTO action (kind, id, day, job, topic, status)
+        VALUES ('reply', ?, ?, 'replies', ?, 'queued')
+      `);
+      for (const { id, body, context } of notices) insert.run(id, day, JSON.stringify({ body, context }));
+      this.db.prepare("INSERT OR REPLACE INTO setting VALUES ('reply_inbox_anchor', ?)").run(JSON.stringify(anchor));
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  replyWork() {
+    return this.db.prepare(`
+      SELECT id, topic, detail, status FROM action
+      WHERE kind = 'reply' AND status IN ('queued', 'pending') ORDER BY status = 'pending', rowid
+    `).all();
+  }
+
+  pendingReplyCount() {
+    return this.db.prepare("SELECT count(*) AS n FROM action WHERE kind = 'reply' AND status = 'pending'").get().n;
+  }
+
+  setReplyStatus(id, status, message = null) {
+    this.db.prepare("UPDATE action SET status = ?, detail = ? WHERE kind = 'reply' AND id = ?")
+      .run(status, message, id);
+  }
+
   latestTaskReset() {
     const value = this.setting('task_reset');
     return value && JSON.parse(value);

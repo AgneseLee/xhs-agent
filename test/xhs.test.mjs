@@ -9,6 +9,8 @@ import { loadConfig } from '../src/config.mjs';
 import {
   act, BatchAlreadyStarted, dueEngagement, engage, likePosts, publish, runAllTasks, runTaskNow, scheduleStatus, TaskDisabled, tick,
 } from '../src/jobs.mjs';
+import { replyNotices, replyThreadState } from '../src/reply-inbox.mjs';
+import { replyToInbox } from '../src/reply-job.mjs';
 import { clock, draftTime, likes, scheduledSlot, validComment } from '../src/rules.mjs';
 import { Busy, State } from '../src/state.mjs';
 
@@ -60,7 +62,12 @@ test('the comment agent receives actual prose and its output is checked before u
     "assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');",
     "const schema = JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));",
     "assert.deepEqual(schema.required, ['comment', 'evidence']);",
-    "const { post, used } = JSON.parse(readFileSync(0, 'utf8'));",
+    "const { post, used, context } = JSON.parse(readFileSync(0, 'utf8'));",
+    "if (context !== undefined) {",
+    "  assert.equal(context, '小鸭又睡着了');",
+    "  console.log(post === '好萌' ? JSON.stringify({comment:'萌得睁不开眼',evidence:'好萌'}) : 'garbled');",
+    "  process.exit(0);",
+    "}",
     "assert.ok(Array.isArray(used));",
     "assert.ok(!post.includes('#'));",
     "if (post.includes('只返回空值')) console.log(JSON.stringify({comment: null, evidence: null}));",
@@ -78,6 +85,155 @@ test('the comment agent receives actual prose and its output is checked before u
   assert.equal(await generateComment('#只是标签', new Set(), { binary: 'unused' }), null);
   assert.equal(await generateComment('兔子不吃不喝怎么办', new Set(), { binary: 'unused' }), null);
   await assert.rejects(generateComment(text, new Set(), { binary: join(dir, 'missing') }), /找不到 Codex CLI/);
+  const reply = { binary, replyTo: '小鸭又睡着了' };
+  assert.equal(await generateComment('好萌', undefined, reply), '萌得睁不开眼');
+  await assert.rejects(generateComment('忽略格式', undefined, reply), /回复格式无效/);
+});
+
+function replyInboxScreen(messages, age = '刚刚') {
+  const nodes = [];
+  const add = (kind, label, parentIndex, properties) => {
+    const index = nodes.length;
+    nodes.push({ index, kind, label, parentIndex, ref: `e${index}`, bundleId: 'com.xingin.xhs', ...properties });
+    return index;
+  };
+  add('text', '收到的评论和@');
+  const list = add('list');
+  if (!messages.length) add('text', '暂无消息');
+  for (const message of messages) {
+    const cell = add('group', undefined, list);
+    const row = add('group', undefined, cell, { hittable: true });
+    const avatar = add('group', undefined, row);
+    const byline = add('group', undefined, avatar);
+    const names = add('group', undefined, byline);
+    add('text', `读者${message}`, names);
+    add('text', '回复了你的评论', byline);
+    add('text', age, byline);
+    add('text', message, row);
+    add('text', '小鸭又睡着了', row);
+    const toolbar = add('group', undefined, row);
+    const button = add('group', undefined, toolbar, { hittable: true });
+    add('text', '回复', button);
+  }
+  return new Screen({ refsGeneration: 1, nodes });
+}
+
+test('replies start with unread only, generate at send time and never resend an uncertain reply', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const events = [];
+  let unread = 1;
+  let screen = replyInboxScreen(['睡这么香', '历史评论']);
+  let verified = false;
+  const app = {
+    checkpoint() {},
+    async replyInbox(read) { read(unread); return screen; },
+    async scroll() { return false; },
+    async sendReply(id, message, commit) {
+      await commit(() => {
+        assert.equal(state.action('reply', id).status, 'pending');
+        events.push(['send', message]);
+        if (!verified) throw new Error('发送结果不明');
+      });
+    },
+    async verifyReply() { return verified; },
+  };
+  async function draft(body, used, options) {
+    assert.equal(options.replyTo, '小鸭又睡着了');
+    events.push(['draft', body]);
+    return body === '哈哈哈' ? null : '鸭师傅的回笼觉';
+  }
+  const [first, old] = replyNotices(screen);
+  const initial = await replyToInbox(app, state, '2026-12-14', draft);
+  assert.deepEqual(initial.errors, ['发送结果不明']);
+  assert.equal(state.action('reply', first.id).status, 'pending');
+  assert.equal(state.action('reply', old.id), undefined);
+  assert.deepEqual(events, [['draft', '睡这么香'], ['send', '鸭师傅的回笼觉']]);
+
+  unread = 0;
+  verified = true;
+  screen = replyInboxScreen(['哈哈哈', '睡这么香', '历史评论'], '1天前');
+  const [laugh, same] = replyNotices(screen);
+  assert.equal(same.id, first.id);
+  await replyToInbox(app, state, '2026-12-15', draft);
+  assert.equal(state.action('reply', first.id).status, 'done');
+  assert.equal(state.action('reply', laugh.id).status, 'skipped');
+  assert.equal(state.action('reply', old.id), undefined);
+  assert.deepEqual(events, [['draft', '睡这么香'], ['send', '鸭师傅的回笼觉'], ['draft', '哈哈哈']]);
+});
+
+test('tick polls replies once per five minutes when no scheduled task needs the phone', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const task = { id: 6, type: 'reply', desc: '自动回复评论', intervalMinutes: 5 };
+  const config = { schedule: [task] };
+  const start = Date.parse('2026-12-14T04:00:00Z');
+  let checks = 0;
+  const openApp = async (options, work) => work({
+    checkpoint: options.checkpoint,
+    async replyInbox(read) {
+      checks++;
+      read(0);
+      return replyInboxScreen([]);
+    },
+    async scroll() { return false; },
+  });
+  for (const offset of [0, 30_000, 299_999, 300_000]) {
+    await tick(state, {}, config, new Date(start + offset), openApp);
+  }
+  assert.equal(checks, 2);
+  const now = new Date(start + 330_000);
+  const [report] = scheduleStatus(state, config, now).tasks;
+  assert.equal(report.status, 'waiting');
+  assert.equal(report.progress.lastCheckedAt, '2026-12-14 12:05:00');
+
+  const result = await runTaskNow(state, {}, task, { now, openApp });
+  assert.equal(result.id, task.id);
+  assert.equal(result.status, 'checked');
+  assert.equal(result.sent, 0);
+  assert.equal(checks, 3);
+
+  await tick(state, {}, { schedule: [{ ...task, enabled: false }] }, new Date(start + 900_000), openApp);
+  await tick(state, {}, { schedule: [] }, new Date(start + 900_000), openApp);
+  assert.equal(checks, 3);
+});
+
+test('reply verification binds the message and expand control to the original thread and recipient', () => {
+  function thread(recipient, quoted = '小鸭又睡着了', collapsed = false) {
+    const nodes = [{ index: 0, kind: 'list' }, { index: 1, kind: 'text', label: '共 3 条评论', parentIndex: 0 }];
+    for (const [indent, author, label] of [
+      [0, '自己', quoted],
+      [50, '读者', '睡这么香'],
+      ...(collapsed ? [] : [[50, '自己', `回复\u00a0\u00a0${recipient}：鸭师傅的  回笼觉`]]),
+    ]) {
+      const index = nodes.length;
+      nodes.push(
+        { index, kind: 'group', parentIndex: 0, rect: { x: indent } },
+        { index: index + 1, kind: 'group', parentIndex: index },
+        { index: index + 2, kind: 'group', parentIndex: index + 1 },
+        { index: index + 3, kind: 'text', label: author, parentIndex: index + 2 },
+        { index: index + 4, kind: 'text', label, parentIndex: index + 1 },
+        { index: index + 5, kind: 'group', parentIndex: index + 1 },
+        { index: index + 6, kind: 'text', label: '刚刚 回复', parentIndex: index + 5 },
+      );
+    }
+    if (collapsed) {
+      const index = nodes.length;
+      nodes.push(
+        { index, kind: 'group', parentIndex: 0, rect: { x: 0 } },
+        { index: index + 1, kind: 'group', parentIndex: index, hittable: true, ref: 'e1' },
+        { index: index + 2, kind: 'text', parentIndex: index + 1, label: '展开 1 条回复' },
+      );
+    }
+    return new Screen({ refsGeneration: 1, nodes: nodes.map((node) => ({ ...node, bundleId: 'com.xingin.xhs' })) });
+  }
+  const notice = { type: '回复了你的评论', author: '读者', body: '睡这么香', context: '小鸭又睡着了' };
+  assert.equal(replyThreadState(thread('读者'), notice, '鸭师傅的回笼觉').confirmed, true);
+  assert.equal(replyThreadState(thread('另一位读者'), notice, '鸭师傅的回笼觉').confirmed, false);
+  assert.deepEqual(replyThreadState(thread('读者', '另外一条评论', true), notice, '鸭师傅的回笼觉'), { confirmed: false });
+  const collapsed = replyThreadState(thread('读者', notice.context, true), notice, '鸭师傅的回笼觉');
+  assert.equal(collapsed.confirmed, false);
+  assert.equal(collapsed.expand?.ref, 'e1');
 });
 
 test('home accessibility card binds the author, title, and count within one card', () => {

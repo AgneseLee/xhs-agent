@@ -41,6 +41,12 @@
       "type": "home",
       "actions": ["like", "comment"],
       "postCount": 10
+    },
+    {
+      "id": 6,
+      "type": "reply",
+      "desc": "自动回复评论",
+      "intervalMinutes": 20
     }
   ]
 }

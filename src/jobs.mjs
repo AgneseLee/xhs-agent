@@ -1,4 +1,5 @@
 import { generateComment } from './comment-agent.mjs';
+import { replyToInbox } from './reply-job.mjs';
 import { clock, scheduledSlot } from './rules.mjs';
 import { App, PostInteractionError, targetStillMoving } from './app.mjs';
 
@@ -250,7 +251,7 @@ function engagementWindow(state, task, now, since, reset) {
 
 export function dueEngagement(state, schedule, now, since = '', reset = state.latestTaskReset()) {
   for (const task of schedule) {
-    if (task.type === 'publish') continue;
+    if (task.type !== 'search' && task.type !== 'home') continue;
     const { day, job, due, deadline } = engagementWindow(state, task, now, since, reset);
     if (due) return { task, day, job, deadline };
   }
@@ -266,12 +267,28 @@ function publicationDue(state, task, slot, since, reset) {
   return reset?.day !== day || !state.publishedOn(day);
 }
 
+function replyDue(task, now, lastCheck, reset) {
+  return lastCheck === undefined || (reset && lastCheck < reset.at)
+    || now.getTime() - lastCheck >= task.intervalMinutes * 60_000;
+}
+
 export function scheduleStatus(state, config, now = new Date()) {
   const { day, time } = clock(now);
   const since = state.setting('schedule_started') ?? day;
   const reset = state.latestTaskReset();
   const pending = state.pendingPublish();
   const tasks = config.schedule.map((task) => {
+    if (task.type === 'reply') {
+      const lastCheck = state.lastReplyCheck();
+      const checked = lastCheck === undefined ? undefined : clock(new Date(lastCheck));
+      let status = 'waiting';
+      if (task.enabled === false) status = 'disabled';
+      else if (pending) status = 'pending-confirmation';
+      else if (replyDue(task, now, lastCheck, reset)) status = 'due';
+      return { ...task, day, status, progress: {
+        lastCheckedAt: checked ? `${checked.day} ${checked.time}` : null, pending: state.pendingReplyCount(),
+      } };
+    }
     if (task.type === 'publish') {
       const slot = scheduledSlot(now, task.starttime);
       const due = publicationDue(state, task, slot, since, reset)
@@ -323,8 +340,19 @@ async function publishTask(state, options, task, day, now, job, openApp = withAp
   return { id: task.id, desc: task.desc, ...result };
 }
 
+async function runReplyTask(state, options, task, now, openApp) {
+  if (state.pendingPublish()) throw new Error('请先核实上一次草稿发布的结果。');
+  state.recordReplyCheck(now.getTime());
+  const result = await openApp(options, (app) => replyToInbox(app, state, clock(now).day));
+  return {
+    id: task.id, desc: task.desc, status: 'checked', ...result, pending: state.pendingReplyCount(),
+    ...(result.errors.length ? { error: result.errors.join('；') } : {}),
+  };
+}
+
 export async function runTaskNow(state, options, task, { now = new Date(), openApp = withApp, rerunId } = {}) {
   if (task.enabled === false) throw new TaskDisabled('该任务已关闭。');
+  if (task.type === 'reply') return runReplyTask(state, options, task, now, openApp);
   const [current] = scheduleStatus(state, { schedule: [task] }, now).tasks;
   const reset = state.latestTaskReset();
   const baseJob = taskJobName(task.id, current.day, reset);
@@ -366,7 +394,7 @@ export async function runAllTasks(state, options, schedule, { rerunId, openApp =
   return { results };
 }
 
-export async function tick(state, options, config, now = new Date()) {
+export async function tick(state, options, config, now = new Date(), openApp = withApp) {
   const { day } = clock(now);
   const since = state.setting('schedule_started', day);
   const reset = state.latestTaskReset();
@@ -379,7 +407,7 @@ export async function tick(state, options, config, now = new Date()) {
     const { id, desc } = publication;
     if (publicationDue(state, publication, slot, since, reset)) {
       try {
-        output.push(await publishTask(state, options, publication, slot.day, now, job));
+        output.push(await publishTask(state, options, publication, slot.day, now, job, openApp));
       } catch (error) {
         output.push({ id, desc, job, slot: slot.day, error: error.message });
       }
@@ -393,7 +421,24 @@ export async function tick(state, options, config, now = new Date()) {
     }
   }
   const due = dueEngagement(state, config.schedule, now, since, reset);
-  if (!due || now >= pauseAt) return output;
+  if (now >= pauseAt) return output;
+  if (!due) {
+    const reply = config.schedule.find((task) => task.type === 'reply' && task.enabled !== false);
+    if (!reply || state.pendingPublish() || !replyDue(reply, now, state.lastReplyCheck(), reset)) return output;
+    const { id, desc } = reply;
+    try {
+      const checkpoint = () => {
+        if (Date.now() >= pauseAt) throw new YieldForPublish();
+      };
+      const result = await runReplyTask(state, { ...options, checkpoint }, reply, now, openApp);
+      if (result.error || result.sent || result.skipped) output.push(result);
+    } catch (error) {
+      output.push(error instanceof YieldForPublish
+        ? { id, desc, status: 'paused' }
+        : { id, desc, error: error.message });
+    }
+    return output;
+  }
   const { id, desc } = due.task;
   const { job } = due;
   try {
@@ -401,7 +446,7 @@ export async function tick(state, options, config, now = new Date()) {
       const current = Date.now();
       if (current >= pauseAt || current >= due.deadline) throw new YieldForPublish();
     };
-    output.push(await withApp({ ...options, checkpoint }, (app) => engageJob(app, state, due.day, due.task, job)));
+    output.push(await openApp({ ...options, checkpoint }, (app) => engageJob(app, state, due.day, due.task, job)));
   } catch (error) {
     output.push(error instanceof YieldForPublish
       ? { id, desc, job, status: 'paused' }

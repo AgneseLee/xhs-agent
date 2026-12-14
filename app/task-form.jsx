@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-export const taskTypes = { search: '关键词搜索', home: '首页发现', publish: '草稿发布' };
+export const taskTypes = { search: '关键词搜索', home: '首页发现', publish: '草稿发布', reply: '评论回复' };
 
 const engagementFields = [
   ['postCount', '目标篇数', 1, undefined],
@@ -31,12 +31,13 @@ export function TaskForm({ task, saving, error, onSave, onClose }) {
   function submit(event) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    const next = { ...task, type, desc: fields.get('desc').trim(), starttime: fields.get('starttime') };
-    for (const name of ['keyword', 'actions', 'yieldBeforeSeconds', ...engagementFields.map(([key]) => key)]) {
+    const next = { ...task, type, desc: fields.get('desc').trim() };
+    for (const name of ['starttime', 'intervalMinutes', 'keyword', 'actions', 'yieldBeforeSeconds',
+      ...engagementFields.map(([key]) => key)]) {
       delete next[name];
       const value = fields.get(name);
       if (value === null || value === '') continue;
-      if (name === 'keyword') next[name] = value.trim();
+      if (name === 'keyword' || name === 'starttime') next[name] = value.trim();
       else if (name === 'actions') next[name] = value.split(',');
       else next[name] = Number(value);
     }
@@ -59,9 +60,11 @@ export function TaskForm({ task, saving, error, onSave, onClose }) {
               {Object.entries(taskTypes).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
             </select>
           </label>
-          <label>开始时间（北京时间）
+          {type === 'reply' ? <label key="interval">检查间隔（分钟）
+            <input name="intervalMinutes" type="number" min="1" defaultValue={task.intervalMinutes ?? 5} required />
+          </label> : <label key="starttime">开始时间（北京时间）
             <input name="starttime" type="time" defaultValue={task.starttime} required />
-          </label>
+          </label>}
           {type === 'search' && <label className="wide">搜索关键词
             <input name="keyword" defaultValue={task.keyword} required />
           </label>}
@@ -69,7 +72,7 @@ export function TaskForm({ task, saving, error, onSave, onClose }) {
             <label className="wide">发布前暂停互动（秒）
               <input name="yieldBeforeSeconds" type="number" min="0" max="86399" defaultValue={task.yieldBeforeSeconds ?? 30} required />
             </label>
-          ) : (
+          ) : (type === 'search' || type === 'home') && (
             <>
               <label>互动方式
                 <select name="actions" defaultValue={task.actions?.join(',') ?? 'like,comment'}>

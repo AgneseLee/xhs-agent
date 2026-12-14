@@ -66,6 +66,7 @@ function validateConfig(config) {
 
   const ids = new Set();
   let hasPublish = false;
+  let hasReply = false;
   for (const [index, task] of config.schedule.entries()) {
     const field = `schedule[${index}]`;
     requireConfig(isObject(task), field, '必须是对象');
@@ -74,10 +75,18 @@ function validateConfig(config) {
     const { enabled = true } = task;
     requireConfig(typeof enabled === 'boolean', `${field}.enabled`, '必须为布尔值');
     task.enabled = enabled;
+    requireConfig(isText(task.desc), `${field}.desc`, '必须是非空文本');
+    requireConfig(['search', 'home', 'publish', 'reply'].includes(task.type), `${field}.type`,
+      '必须是 search、home、publish 或 reply');
+    if (task.type === 'reply') {
+      requireConfig(!hasReply, 'schedule', '最多配置一个 reply 任务');
+      requireConfig(isInteger(task.intervalMinutes, 1), `${field}.intervalMinutes`, '必须为正整数');
+      hasReply = true;
+      continue;
+    }
+
     requireConfig(typeof task.starttime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(task.starttime),
       `${field}.starttime`, '必须是 HH:MM 格式的北京时间');
-    requireConfig(isText(task.desc), `${field}.desc`, '必须是非空文本');
-    requireConfig(['search', 'home', 'publish'].includes(task.type), `${field}.type`, '必须是 search、home 或 publish');
     if (task.type === 'publish') {
       requireConfig(!hasPublish, 'schedule', '每天最多配置一个 publish 任务');
       requireConfig(isInteger(task.yieldBeforeSeconds, 0, 86_399), `${field}.yieldBeforeSeconds`, '必须是当天范围内的非负秒数');

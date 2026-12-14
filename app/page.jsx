@@ -1,11 +1,13 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { ActionMenu } from './action-menu.jsx';
 import { TaskForm, taskTypes } from './task-form.jsx';
 import { sortTasksByStartTime } from './task-order.mjs';
 
 const statuses = {
   upcoming: '待开始',
+  waiting: '等待下次检查',
   pending: '待执行',
   due: '已到期',
   resumable: '可续跑',
@@ -73,34 +75,38 @@ function LauncherControls() {
   }
 
   const loaded = launcher?.loaded;
-  const detail = statusError || launcher?.error;
-  let label = '正在读取';
+  const detail = operationError || statusError || launcher?.error;
+  let label = '读取中';
   if (operation) label = operation === 'start' ? '正在启动' : '正在停止';
   else if (loaded === true) label = '已启动';
   else if (loaded === false) label = '未启动';
-  else if (launcher || statusError) label = '状态不可用';
+  else if (launcher || statusError) label = '不可用';
 
   return (
-    <section className="panel launcher" aria-labelledby="launcher-title">
-      <div className="panel-heading">
-        <div>
-          <h2 id="launcher-title">定时服务</h2>
-          <span className={`badge ${!operation && loaded === true ? 'done' : ''}`} role="status">{label}</span>
-          {!operation && loaded === false && <p className="muted">启动服务后，任务才会自动执行。</p>}
-        </div>
-        <button type="button" className={loaded === false ? 'primary' : undefined}
+    <>
+      <div className="service-bar" role="group" aria-label="定时服务">
+        <span className="service-name">定时服务</span>
+        <span className={`service-status${!operation && loaded === true ? ' active' : ''}`} role="status">{label}</span>
+        <button type="button" className="service-toggle" aria-label={loaded ? '停止定时服务' : '启动定时服务'}
           disabled={Boolean(operation) || typeof loaded !== 'boolean'} onClick={toggle}>
-          {loaded ? '停止服务' : '启动服务'}
+          {loaded ? '停止' : '启动'}
         </button>
       </div>
-      {detail && <p className="launcher-message muted">{detail}</p>}
-      {operationError && <p className="launcher-message error" role="alert">{operationError}</p>}
-    </section>
+      {detail && <p className="service-message" role="alert">{detail}</p>}
+    </>
   );
 }
 
 function Progress({ task, current }) {
   if (!current) return <span className="muted">—</span>;
+  if (task.type === 'reply') {
+    if (current.status === 'pending-confirmation') return '等待核实发布结果';
+    const { lastCheckedAt, pending } = current.progress;
+    return <div className="progress-cell">
+      <span>{lastCheckedAt ? `最近检查 ${lastCheckedAt}` : '尚未检查'}</span>
+      {pending > 0 && <small>待确认回复 {pending} 条</small>}
+    </div>;
+  }
   if (task.type === 'publish') {
     if (current.status === 'pending-confirmation') return '等待核实发布结果';
     if (current.actionStatus === 'done') return '草稿已发布';
@@ -119,6 +125,10 @@ function Progress({ task, current }) {
 
 function runResultText(result) {
   if (result.error) return result.error;
+  if (result.status === 'checked') {
+    if (!result.sent && !result.skipped && !result.pending) return '没有需要回复的新消息。';
+    return `已确认回复 ${result.sent} 条，跳过 ${result.skipped} 条，待确认 ${result.pending} 条。`;
+  }
   if (result.posts) return `累计完成 ${result.posts.done} / ${result.posts.target} 篇。`;
   if (result.status === 'published') return '草稿已发布。';
   if (result.status === 'empty') return '没有可发布的草稿。';
@@ -290,11 +300,12 @@ export default function ConsolePage() {
 
   async function runNow(task, status) {
     const rerun = status === 'done';
-    const actions = task.type === 'publish'
-      ? '发布最老的一条草稿'
-      : task.actions.map((action) => action === 'like' ? '点赞' : '评论').join(' → ');
+    let actions;
+    if (task.type === 'publish') actions = '发布最老的一条草稿';
+    else if (task.type === 'reply') actions = '检查「评论和@」并回复新消息';
+    else actions = task.actions.map((action) => action === 'like' ? '点赞' : '评论').join(' → ');
     const confirmDetail = rerun ? '\n本次会开启新一轮。'
-      : task.type === 'publish' ? '' : '\n已选中的帖子会沿用选中时保存的动作。';
+      : task.actions ? '\n已选中的帖子会沿用选中时保存的动作。' : '';
     if (!window.confirm(`立即执行「${task.desc}」？\n本次操作为${actions}。${confirmDetail}`)) return;
 
     await submitRun({ id: task.id, rerunId: rerun ? crypto.randomUUID() : undefined }, task.id);
@@ -324,7 +335,7 @@ export default function ConsolePage() {
           results: result.results,
         });
       } else {
-        setRunNotice({ text: runResultText(result) });
+        setRunNotice({ text: runResultText(result), error: Boolean(result.error) });
       }
       await request('/api/progress').then(setProgress, () => {});
     } catch (issue) {
@@ -337,7 +348,10 @@ export default function ConsolePage() {
   return (
     <>
       <header className="topbar">
-        <div className="shell brand"><span className="brand-dot" />小红书任务控制台</div>
+        <div className="shell topbar-content">
+          <div className="brand"><span className="brand-mark" aria-hidden="true" />小红书任务控制台</div>
+          <LauncherControls />
+        </div>
       </header>
       <main className="shell">
         <div className="page-heading">
@@ -345,45 +359,61 @@ export default function ConsolePage() {
             <h1>定时任务</h1>
             <p className="muted">{tasks.length} 项任务 · {completed} 项已完成</p>
           </div>
-          <button className="primary" disabled={configBusy || !snapshot} onClick={() => openEditor({})}>＋ 新建任务</button>
+          <button className="primary create-task" disabled={configBusy || !snapshot} onClick={() => openEditor({})}>
+            <span aria-hidden="true">+</span>新建任务
+          </button>
         </div>
-        <LauncherControls />
         {!editor && error && <p className="notice error" role="alert">{error}</p>}
-        {feedback && <p className="notice" role="status">{feedback}</p>}
-        {runNotice && <div className={`notice ${runNotice.error ? 'error' : ''}`} role={runNotice.error ? 'alert' : 'status'}>
-          <p>{runNotice.text}</p>
-          {runNotice.results && <ol className="batch-results">
-            {runNotice.results.map((item) => <li key={item.id}><strong>{item.desc}</strong> · {runResultText(item)}</li>)}
-          </ol>}
-        </div>}
         {progressError && <p className="notice error" role="alert">进度暂不可用。{progressError}</p>}
         {progress?.pendingPublish && <p className="notice warning" role="status">
           发布待确认 · {progress.pendingPublish.title || progress.pendingPublish.day}
         </p>}
-        <section className="panel" aria-label="任务列表">
+        <section className="panel" aria-labelledby="task-list-title">
           <div className="panel-heading">
-            <span className="muted">{progress
-              ? `进度更新于 ${progress.checkedAt}（北京时间）`
-              : '等待进度数据'}</span>
+            <h2 id="task-list-title">任务列表</h2>
             <div className="panel-actions">
-              <select aria-label="任务排序" value={sortByStartTime ? 'starttime' : 'config'}
-                onChange={(event) => setSortByStartTime(event.target.value === 'starttime')}>
-                <option value="starttime">按开始时间（从早到晚）</option>
-                <option value="config">按配置顺序（可手动调整）</option>
-              </select>
-              <button className="refresh" disabled={configBusy} onClick={() => loadTasks()}>重新读取配置</button>
-              <button disabled={configBusy || running !== null || !tasks.length || Boolean(progress?.pendingPublish)} onClick={resetTasks}>
-                {resetting ? '重置中…' : '重置全部任务'}
-              </button>
-              <button className="primary" disabled={configBusy || running !== null || !enabledTasks.length} onClick={runAll}>
-                {running === 'all' ? '批量执行中…' : '重新执行全部已启用任务'}
-              </button>
+              <div className="sort-control">
+                <select aria-label="任务排序" value={sortByStartTime ? 'starttime' : 'config'}
+                  onChange={(event) => setSortByStartTime(event.target.value === 'starttime')}>
+                  <option value="starttime">按开始时间</option>
+                  <option value="config">按配置顺序</option>
+                </select>
+              </div>
+              <ActionMenu id="list-actions" label="更多列表操作" text="更多" disabled={configBusy}>
+                <button type="button" disabled={running !== null || !enabledTasks.length} onClick={runAll}>运行已启用任务</button>
+                <button type="button" onClick={() => loadTasks()}>重新读取配置</button>
+                <button type="button" className="danger" disabled={running !== null || !tasks.length || Boolean(progress?.pendingPublish)}
+                  onClick={resetTasks}>重置全部任务</button>
+              </ActionMenu>
             </div>
           </div>
+          {feedback && <p className="panel-feedback" role="status">{feedback}</p>}
+          {(running === 'all' || resetting) && <p className="panel-feedback" role="status">
+            {resetting ? '正在重置任务…' : '正在批量执行任务…'}
+          </p>}
+          {runNotice && <div className={`panel-feedback run-feedback${runNotice.error ? ' error' : ''}`}>
+            <div>
+              <p role={runNotice.error ? 'alert' : 'status'}>{runNotice.text}</p>
+              {runNotice.results && <details>
+                <summary>查看各项结果</summary>
+                <ol className="batch-results">
+                  {runNotice.results.map((item) => <li key={item.id}><strong>{item.desc}</strong> · {runResultText(item)}</li>)}
+                </ol>
+              </details>}
+            </div>
+            <button type="button" className="icon-button close" aria-label="关闭执行结果" onClick={() => setRunNotice(null)}>×</button>
+          </div>}
           <div className="table-scroll">
-            <table>
-              <thead><tr><th>任务</th><th aria-sort={sortByStartTime ? 'ascending' : undefined}>开始时间</th><th>启用</th><th className="task-status">状态</th><th>进度</th><th>操作</th></tr></thead>
-              <tbody>
+            <table role="table" aria-labelledby="task-list-title">
+              <thead role="rowgroup"><tr role="row">
+                <th role="columnheader" scope="col">任务</th>
+                <th role="columnheader" scope="col" aria-sort={sortByStartTime ? 'ascending' : undefined}>执行时间</th>
+                <th role="columnheader" scope="col">启用</th>
+                <th role="columnheader" scope="col">状态</th>
+                <th role="columnheader" scope="col">进度</th>
+                <th role="columnheader" scope="col" className="actions-heading">操作</th>
+              </tr></thead>
+              <tbody role="rowgroup">
                 {visibleTasks.map((task, index) => {
                   const latest = progressById.get(task.id);
                   const current = latest?.type === task.type ? latest : undefined;
@@ -392,43 +422,51 @@ export default function ConsolePage() {
                   const status = taskStatus(current, enabled);
                   const isRunning = running === task.id;
                   return (
-                    <tr key={task.id}>
-                      <td>
+                    <tr role="row" key={task.id}>
+                      <td role="cell" className="task-name">
                         <strong className="task-title">{task.desc}</strong>
                         <small>{taskTypes[task.type]}{task.keyword ? ` · ${task.keyword}` : ''}</small>
                         {toggleError?.id === task.id && <small className="task-toggle-error" role="alert">{toggleError.message}</small>}
                       </td>
-                      <td className="time">{task.starttime}</td>
-                      <td><button type="button" className="task-switch" role="switch" aria-checked={enabled}
+                      <td role="cell" className="time">{task.type === 'reply' ? `每 ${task.intervalMinutes} 分钟` : task.starttime}</td>
+                      <td role="cell" className="task-enabled"><button type="button" className="task-switch" role="switch" aria-checked={enabled}
                         aria-label={`启用 ${task.desc}`} disabled={busy || running !== null}
                         aria-disabled={pendingToggle !== null || undefined} aria-busy={isToggling}
                         onClick={() => toggleTask(task, !enabled)} /></td>
-                      <td><span className={`badge ${isRunning ? 'due' : status ?? ''}`}>
+                      <td role="cell" className="task-status"><span className={`badge ${isRunning ? 'due' : status ?? ''}`}>
                         {isRunning ? '执行中' : statuses[status] ?? '—'}
                       </span></td>
-                      <td><Progress task={task} current={current} /></td>
-                      <td>
+                      <td role="cell" className="task-progress"><Progress task={task} current={current} /></td>
+                      <td role="cell" className="task-actions">
                         <div className="row-actions">
-                          {!sortByStartTime && <>
-                            <button className="icon-button" aria-label={`上移 ${task.desc}`} title="上移" disabled={configBusy || index === 0} onClick={() => moveTask(index, -1)}>↑</button>
-                            <button className="icon-button" aria-label={`下移 ${task.desc}`} title="下移" disabled={configBusy || index === tasks.length - 1} onClick={() => moveTask(index, 1)}>↓</button>
-                          </>}
-                          <button className="text-button run-task" aria-label={`立即执行 ${task.desc}`}
+                          <button type="button" className="run-task" aria-label={`立即执行 ${task.desc}`}
                             disabled={!enabled || configBusy || running !== null || status === 'pending-confirmation'}
-                            onClick={() => runNow(task, status)}>{isRunning ? '执行中…' : '立即执行'}</button>
-                          <button className="text-button" disabled={configBusy} onClick={() => openEditor(task)}>编辑</button>
-                          <button className="text-button danger" disabled={configBusy} onClick={() => deleteTask(task)}>删除</button>
+                            onClick={() => runNow(task, status)}>
+                            <span className="play-icon" aria-hidden="true" />{isRunning ? '执行中…' : '立即执行'}
+                          </button>
+                          <ActionMenu id={`task-actions-${task.id}`} label={`${task.desc}的更多操作`} disabled={configBusy}>
+                            <button type="button" onClick={() => openEditor(task)}>编辑任务</button>
+                            {!sortByStartTime && <>
+                              <button type="button" disabled={index === 0} onClick={() => moveTask(index, -1)}>上移任务</button>
+                              <button type="button" disabled={index === tasks.length - 1} onClick={() => moveTask(index, 1)}>下移任务</button>
+                            </>}
+                            <button type="button" className="danger" onClick={() => deleteTask(task)}>删除任务</button>
+                          </ActionMenu>
                         </div>
                       </td>
                     </tr>
                   );
                 })}
-                {tasks.length === 0 && <tr><td className="empty" colSpan="6">
+                {tasks.length === 0 && <tr role="row"><td role="cell" className="empty" colSpan="6">
                   {loading ? '正在读取任务…' : snapshot ? '暂无任务' : '任务配置暂不可用'}
                 </td></tr>}
               </tbody>
             </table>
           </div>
+          <footer className="panel-footer">
+            {progress ? <>进度更新于 <time dateTime={`${progress.checkedAt.replace(' ', 'T')}+08:00`}>{progress.checkedAt}</time>（北京时间）</>
+              : '正在读取进度…'}
+          </footer>
         </section>
         {editor && <TaskForm task={editor} saving={saving} error={error} onSave={saveTask}
           onClose={() => { setEditor(null); setError(''); }} />}

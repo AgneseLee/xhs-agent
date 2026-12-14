@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { sortTasksByStartTime } from '../app/task-order.mjs';
 import { ConfigConflict, ConfigError, configSnapshot, loadConfig, saveSchedule } from '../src/config.mjs';
 
 test('console saves task changes without replacing other settings or losing external edits', (t) => {
@@ -35,4 +36,26 @@ test('console saves task changes without replacing other settings or losing exte
   const deleted = saveSchedule(file, { revision: configSnapshot(file).revision, schedule: [] });
   assert.deepEqual(deleted.config, { checkIntervalSeconds: 60, schedule: [] });
   assert.deepEqual(configSnapshot(file), deleted);
+});
+
+test('console stores the recurring reply task in the schedule and sorts it after fixed-time tasks', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'xhs-console-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, 'config.json');
+  const fixed = { id: 1, starttime: '12:00', type: 'home', desc: '首页', actions: ['like'], postCount: 3 };
+  const reply = { id: 6, type: 'reply', desc: '自动回复评论', intervalMinutes: 5 };
+  writeFileSync(file, JSON.stringify({ checkIntervalSeconds: 30, schedule: [fixed] }));
+
+  const created = saveSchedule(file, { revision: configSnapshot(file).revision, schedule: [reply, fixed] });
+  assert.deepEqual(sortTasksByStartTime(created.config.schedule), [fixed, reply]);
+  assert.throws(() => saveSchedule(file, {
+    revision: created.revision, schedule: [reply, { ...reply, id: 7 }],
+  }), /最多配置一个 reply 任务/);
+  assert.throws(() => saveSchedule(file, {
+    revision: created.revision, schedule: [{ ...reply, intervalMinutes: 0 }],
+  }), ConfigError);
+  const disabled = { ...reply, intervalMinutes: 10, enabled: false };
+  const edited = saveSchedule(file, { revision: created.revision, schedule: [disabled, fixed] });
+  assert.deepEqual(loadConfig(file).schedule[0], disabled);
+  assert.deepEqual(saveSchedule(file, { revision: edited.revision, schedule: [fixed] }).config.schedule, [fixed]);
 });

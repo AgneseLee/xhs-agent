@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { inboxPageLimit, inboxTitle, replyNotices, replyThreadState, unreadReplyCount } from './reply-inbox.mjs';
 import { draftTime, likes, normalize, postId } from './rules.mjs';
 
 const exec = promisify(execFile);
@@ -308,7 +309,7 @@ export class App {
         }
         return screen;
       }
-      const idleComment = (node) => allowIdleComment && /^(?:有话要说，快来评论|说点什么[.…]+)$/u.test(label(node))
+      const idleComment = (node) => allowIdleComment && /^(?:有话要说，快来评论|说点什么[.…]+|回复\s*[@＠].+[:：])$/u.test(label(node))
         && (!node.value?.trim() || node.hintShowing);
       if (screen.nodes.some((node) => node.editable && !label(node).startsWith('搜索') && !idleComment(node))
           || screen.nodes.some((node) => exact('存草稿')(node) || exact('放弃编辑')(node))) {
@@ -608,6 +609,108 @@ export class App {
       }
     });
     return true;
+  }
+
+  async replyInbox(onUnread = () => {}) {
+    let screen = await this.home(undefined, true);
+    const tab = screen.one((node) => node.kind === 'group' && /^消息(?:$|[，,])/u.test(label(node)), '消息');
+    if (!tab.selected) {
+      await this.press(screen, tab);
+      screen = await this.snapshot();
+    }
+    const tile = screen.one((node) => node.hittable && /^评论和@按钮(?:$|[，,])/u.test(label(node)), '评论和@');
+    onUnread(unreadReplyCount(screen, tile));
+    await this.press(screen, tile);
+    await this.run('wait', `label=${JSON.stringify(inboxTitle)}`, '8000');
+    await this.run('wait', 'stable', '700', '8000');
+    return this.snapshot();
+  }
+
+  async findReplyNotice(id) {
+    let screen = await this.replyInbox();
+    for (let page = 0; page < inboxPageLimit; page++) {
+      const matches = replyNotices(screen).filter((notice) => notice.id === id);
+      if (matches.length > 1) throw new PostInteractionError('有重复的评论通知，无法唯一定位回复对象');
+      if (matches.length === 1) return { screen, notice: matches[0] };
+      if (!await this.scroll()) break;
+      screen = await this.snapshot();
+    }
+    return undefined;
+  }
+
+  async openReplyNotice(id, control) {
+    const found = await this.findReplyNotice(id);
+    if (!found?.notice[control]) return undefined;
+    try {
+      await this.press(found.screen, found.notice[control]);
+      return found.notice;
+    } catch (error) {
+      if (!targetStillMoving(error)) throw error;
+      await delay(350);
+      const screen = await this.snapshot();
+      const matches = replyNotices(screen).filter((notice) => notice.id === id);
+      if (matches.length !== 1 || !matches[0][control]) throw error;
+      await this.press(screen, matches[0][control]);
+      return matches[0];
+    }
+  }
+
+  async sendReply(id, message, commit) {
+    const checkpoint = this.checkpoint;
+    let ownEditor = false;
+    try {
+      const notice = await this.openReplyNotice(id, 'reply');
+      if (!notice) throw new PostInteractionError('找不到该评论的回复入口');
+      // Finish the composer before yielding the phone to a scheduled task.
+      this.checkpoint = () => {};
+      const editor = await this.snapshot();
+      const field = editor.one((node) => node.editable, '回复输入框');
+      const recipient = /^回复\s*[@＠]\s*(.+?)\s*[:：]$/u.exec(label(field))?.[1];
+      if (recipient !== notice.author || field.value?.trim()) {
+        this.leaveOpen = true;
+        throw new PostInteractionError('无法确认空白回复框及其回复对象');
+      }
+      ownEditor = true;
+      await this.run('fill', editor.ref(field), message, '--settle');
+      await commit(await this.readyComment(message));
+    } catch (error) {
+      if (ownEditor) {
+        try {
+          const editor = await this.snapshot();
+          const field = editor.nodes.find((node) => node.editable);
+          if (field?.value === message) await this.run('fill', editor.ref(field), '', '--settle');
+          if (field) await this.run('back', '--settle');
+        } catch {
+          this.leaveOpen = true;
+        }
+      }
+      throw error;
+    } finally {
+      this.checkpoint = checkpoint;
+    }
+  }
+
+  async verifyReply(id, message) {
+    const notice = await this.openReplyNotice(id, 'row');
+    if (!notice) return false;
+    await this.run('wait', 'text', '条评论', '8000');
+    await this.run('wait', 'stable', '700', '8000');
+    let screen = await this.snapshot();
+    let result = replyThreadState(screen, notice, message);
+    for (let attempt = 0; attempt < 2 && result.expand; attempt++) {
+      const selector = screen.nodes.filter(exact(result.expandLabel)).length === 1
+        ? `label=${JSON.stringify(result.expandLabel)}` : screen.ref(result.expand);
+      try {
+        await this.run('press', selector, '--settle');
+      } catch (error) {
+        if (!targetStillMoving(error) || attempt > 0) throw error;
+        await delay(350);
+      }
+      await this.run('wait', 'stable', '700', '8000');
+      screen = await this.snapshot();
+      result = replyThreadState(screen, notice, message);
+    }
+    return result.confirmed;
   }
 
   async backTo(source) {
