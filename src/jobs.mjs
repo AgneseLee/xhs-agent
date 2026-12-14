@@ -9,6 +9,7 @@ const startsAfterReset = (slot, reset) => !reset || slot.start > reset.at;
 const publicationId = (id, day, job) => job === jobName(id) ? day : job;
 export class YieldForPublish extends Error {}
 export class BatchAlreadyStarted extends Error {}
+export class TaskDisabled extends Error {}
 
 export async function withApp(options, work) {
   const app = new App(options);
@@ -242,7 +243,8 @@ function engagementWindow(state, task, now, since, reset) {
   const job = taskJobName(task.id, day, reset);
   const phase = state.phase(day, job);
   const window = phase ? task.runWindowMinutes : task.startWindowMinutes;
-  const due = day >= since && startsAfterReset(slot, reset) && phase !== 'done' && now < start + window * 60_000;
+  const due = task.enabled !== false && day >= since && startsAfterReset(slot, reset)
+    && phase !== 'done' && now < start + window * 60_000;
   return { day, start, job, due, deadline: start + task.runWindowMinutes * 60_000 };
 }
 
@@ -256,7 +258,8 @@ export function dueEngagement(state, schedule, now, since = '', reset = state.la
 
 function publicationDue(state, task, slot, since, reset) {
   const { day } = slot;
-  if (day < since || !startsAfterReset(slot, reset) || state.phase(day, taskJobName(task.id, day, reset)) === 'done') {
+  if (task.enabled === false || day < since || !startsAfterReset(slot, reset)
+    || state.phase(day, taskJobName(task.id, day, reset)) === 'done') {
     return false;
   }
   // Extra drafts after a successful publication require a manual run.
@@ -281,6 +284,7 @@ export function scheduleStatus(state, config, now = new Date()) {
       const actionStatus = state.action('publish', actionId)?.status ?? null;
       let status = reset?.day === runDay ? 'pending' : 'upcoming';
       if (pending) status = 'pending-confirmation';
+      else if (task.enabled === false) status = 'disabled';
       else if (phase === 'done' || actionStatus === 'done') status = 'done';
       else if (manual || (reset?.day === runDay && phase)) status = 'resumable';
       else if (due) status = 'due';
@@ -293,7 +297,8 @@ export function scheduleStatus(state, config, now = new Date()) {
     const manual = state.latestManualRun(runDay, job);
     const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
     let status = reset?.day === runDay ? 'pending' : 'upcoming';
-    if (phase === 'done') status = 'done';
+    if (task.enabled === false) status = 'disabled';
+    else if (phase === 'done') status = 'done';
     else if (manual) status = 'resumable';
     else if (window.due) status = phase ? 'resumable' : 'due';
     else if (window.day === day && startsAfterReset(window, reset)) status = phase ? 'expired' : 'missed';
@@ -319,6 +324,7 @@ async function publishTask(state, options, task, day, now, job, openApp = withAp
 }
 
 export async function runTaskNow(state, options, task, { now = new Date(), openApp = withApp, rerunId } = {}) {
+  if (task.enabled === false) throw new TaskDisabled('该任务已关闭。');
   const [current] = scheduleStatus(state, { schedule: [task] }, now).tasks;
   const reset = state.latestTaskReset();
   const baseJob = taskJobName(task.id, current.day, reset);
@@ -342,6 +348,7 @@ export async function runAllTasks(state, options, schedule, { rerunId, openApp =
   let publicationNeedsReview = false;
 
   for (const task of schedule) {
+    if (task.enabled === false) continue;
     const identity = { id: task.id, desc: task.desc };
     if (publicationNeedsReview) {
       results.push({ ...identity, status: 'skipped', error: '上一项发布待确认，批量执行已停止。' });

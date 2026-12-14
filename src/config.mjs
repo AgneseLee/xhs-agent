@@ -71,6 +71,9 @@ function validateConfig(config) {
     requireConfig(isObject(task), field, '必须是对象');
     requireConfig(isInteger(task.id, 1) && !ids.has(task.id), `${field}.id`, '必须是唯一的正整数');
     ids.add(task.id);
+    const { enabled = true } = task;
+    requireConfig(typeof enabled === 'boolean', `${field}.enabled`, '必须为布尔值');
+    task.enabled = enabled;
     requireConfig(typeof task.starttime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(task.starttime),
       `${field}.starttime`, '必须是 HH:MM 格式的北京时间');
     requireConfig(isText(task.desc), `${field}.desc`, '必须是非空文本');

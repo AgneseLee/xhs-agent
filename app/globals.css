@@ -50,6 +50,10 @@ button.primary:hover:not(:disabled) { background: var(--accent-dark); }
 button.text-button { border-color: transparent; background: transparent; padding-inline: 7px; }
 button.run-task { color: var(--accent-dark); font-weight: 650; }
 button.danger { color: var(--danger); }
+button.task-switch { display: inline-flex; align-items: center; width: 36px; height: 22px; padding: 2px; border-radius: 999px; vertical-align: middle; }
+button.task-switch[aria-checked="false"] { background: var(--muted); }
+button.task-switch[aria-checked="true"] { justify-content: flex-end; background: var(--accent); }
+.task-switch::before { content: ""; width: 16px; height: 16px; border-radius: 50%; background: #fff; }
 .icon-button { width: 31px; height: 32px; padding: 0; }
 .icon-button.close { font-size: 21px; line-height: 1; }
 
@@ -75,6 +79,8 @@ th:last-child, td:last-child { padding-right: 20px; }
 .task-title { display: block; margin-bottom: 2px; font-size: 15px; overflow-wrap: anywhere; }
 .time, .progress-count { font-variant-numeric: tabular-nums; }
 .time { font-weight: 650; }
+.task-status { width: 86px; }
+.task-toggle-error { color: var(--danger); }
 .badge { display: inline-block; padding: 3px 9px; border-radius: 7px; background: #edf1ee; color: #47554c; font-size: 12px; white-space: nowrap; }
 .badge.due, .badge.resumable { background: #e8eeff; color: #334d83; }
 .badge.done { background: #e2f3e7; color: #1f6344; }

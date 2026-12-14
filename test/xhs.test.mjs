@@ -7,7 +7,7 @@ import { App, PostInteractionError, Screen, cards, historyContains, likesInProfi
 import { generateComment } from '../src/comment-agent.mjs';
 import { loadConfig } from '../src/config.mjs';
 import {
-  act, BatchAlreadyStarted, dueEngagement, engage, likePosts, publish, runAllTasks, runTaskNow, scheduleStatus, tick,
+  act, BatchAlreadyStarted, dueEngagement, engage, likePosts, publish, runAllTasks, runTaskNow, scheduleStatus, TaskDisabled, tick,
 } from '../src/jobs.mjs';
 import { clock, draftTime, likes, scheduledSlot, validComment } from '../src/rules.mjs';
 import { Busy, State } from '../src/state.mjs';
@@ -617,6 +617,38 @@ test('engagement can resume after its start window and honors completed phases',
   assert.equal(dueAt('18:11:00'), undefined);
 });
 
+test('disabled tasks are skipped by the scheduler, manual runs, and batches', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const now = new Date('2026-12-05T18:00:00+08:00');
+  const { day } = clock(now);
+  const enabled = { id: 2, type: 'home', starttime: '18:00', startWindowMinutes: 10, runWindowMinutes: 60,
+    postCount: 1, actions: ['like'], maxPages: 1 };
+  const disabled = { ...enabled, id: 4, enabled: false };
+  const publication = { id: 3, type: 'publish', starttime: '18:01', yieldBeforeSeconds: 60, enabled: false };
+  const config = { schedule: [disabled, enabled, publication] };
+
+  t.mock.method(App.prototype, 'open', async () => {});
+  t.mock.method(App.prototype, 'pages', async function* () { yield []; });
+  t.mock.method(App.prototype, 'oldestDraft', async () => assert.fail('must skip disabled publication'));
+  assert.deepEqual((await tick(state, {}, config, now)).map(({ id }) => id), [enabled.id]);
+  assert.deepEqual(await tick(state, {}, config, new Date(`${day}T18:01:00+08:00`)), []);
+  assert.deepEqual(scheduleStatus(state, config, now).tasks.map(({ status }) => status), ['disabled', 'done', 'disabled']);
+  assert.equal(state.phase(day, '4'), undefined);
+  assert.equal(state.phase(day, 'drafts'), undefined);
+
+  const noDevice = () => assert.fail('must not open the device for a disabled task');
+  for (const task of [disabled, publication]) {
+    await assert.rejects(runTaskNow(state, {}, task, { now, openApp: noDevice }), TaskDisabled);
+  }
+  const app = { async *pages() { yield []; } };
+  const { results } = await runAllTasks(state, {}, config.schedule, {
+    rerunId: 'enabled-only', openApp: (_, work) => work(app),
+  });
+  assert.deepEqual(results.map(({ id }) => id), [enabled.id]);
+  assert.equal(results[0].posts.done, 0);
+});
+
 test('manual execution resumes an expired task and keeps its completed posts', async (t) => {
   const { state } = useState(t);
   t.after(() => state.close());
@@ -1095,9 +1127,9 @@ test('optional engagement fields default independently and validate window overr
     writeFileSync(file, JSON.stringify({ checkIntervalSeconds: 30, schedule: [{ ...base, ...overrides }] }));
     return loadConfig(file).schedule[0];
   };
-  assert.deepEqual(read({}), { ...base, minLikes: 100, maxPages: 30, startWindowMinutes: 10, runWindowMinutes: 60 });
+  assert.deepEqual(read({}), { ...base, enabled: true, minLikes: 100, maxPages: 30, startWindowMinutes: 10, runWindowMinutes: 60 });
   assert.deepEqual(read({ minLikes: 0, maxPages: 12, runWindowMinutes: 45 }),
-    { ...base, minLikes: 0, maxPages: 12, startWindowMinutes: 10, runWindowMinutes: 45 });
+    { ...base, enabled: true, minLikes: 0, maxPages: 12, startWindowMinutes: 10, runWindowMinutes: 45 });
   assert.throws(() => read({ startWindowMinutes: 61 }), /runWindowMinutes/);
   assert.throws(() => read({ minLikes: null }), /minLikes/);
 });

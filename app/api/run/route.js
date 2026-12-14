@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { ConfigConflict, loadConfig } from '../../../src/config.mjs';
-import { BatchAlreadyStarted, runAllTasks, runTaskNow } from '../../../src/jobs.mjs';
+import { BatchAlreadyStarted, TaskDisabled, runAllTasks, runTaskNow } from '../../../src/jobs.mjs';
 import { Busy, State } from '../../../src/state.mjs';
 import { sortTasksByStartTime } from '../../task-order.mjs';
 import { checkLocalRequest, configFile, json } from '../local.js';
@@ -25,7 +25,7 @@ export async function POST(request) {
   try {
     const { schedule } = loadConfig(configFile, data.revision);
     const task = all ? undefined : schedule.find(({ id }) => id === data.id);
-    if (all && !schedule.length) return json({ error: '任务列表为空。' }, 400);
+    if (all && !schedule.some((entry) => entry.enabled !== false)) return json({ error: '没有已启用的任务。' }, 400);
     if (!all && !task) return json({ error: '找不到这条任务。' }, 404);
     const directory = resolve(/* turbopackIgnore: true */ process.env.XHS_STATE_DIR || '.xhs');
     const state = new State(directory);
@@ -40,7 +40,9 @@ export async function POST(request) {
     }
   } catch (error) {
     if (error instanceof Busy) return json({ error: '设备正在执行其他任务，请稍后重试。' }, 409);
-    if (error instanceof ConfigConflict || error instanceof BatchAlreadyStarted) return json({ error: error.message }, 409);
+    if (error instanceof ConfigConflict || error instanceof BatchAlreadyStarted || error instanceof TaskDisabled) {
+      return json({ error: error.message }, 409);
+    }
     return json({ error: error.message }, 500);
   }
 }

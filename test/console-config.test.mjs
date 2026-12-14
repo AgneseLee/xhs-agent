@@ -17,11 +17,14 @@ test('console saves task changes without replacing other settings or losing exte
   const created = saveSchedule(file, { revision: initial.revision, schedule: [task] });
   assert.deepEqual(configSnapshot(file), created);
   assert.equal(loadConfig(file).schedule[0].minLikes, 100);
+  assert.equal(loadConfig(file).schedule[0].enabled, true);
   assert.equal(Object.hasOwn(created.config.schedule[0], 'minLikes'), false);
 
-  const updated = saveSchedule(file, { revision: created.revision, schedule: [{ ...task, desc: '每日首页' }] });
+  const updated = saveSchedule(file, { revision: created.revision, schedule: [{ ...task, desc: '每日首页', enabled: false }] });
   assert.equal(updated.config.schedule[0].id, task.id);
   assert.equal(updated.config.schedule[0].desc, '每日首页');
+  assert.equal(loadConfig(file).schedule[0].enabled, false);
+  assert.throws(() => saveSchedule(file, { revision: updated.revision, schedule: [{ ...task, enabled: 'false' }] }), ConfigError);
   assert.throws(() => saveSchedule(file, { revision: updated.revision, schedule: [task, task] }), ConfigError);
   assert.deepEqual(configSnapshot(file), updated);
 
