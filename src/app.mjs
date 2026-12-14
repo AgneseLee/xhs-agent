@@ -618,7 +618,7 @@ export class App {
       await this.press(screen, tab);
       screen = await this.snapshot();
     }
-    const tile = screen.one((node) => node.hittable && /^评论和@按钮(?:$|[，,])/u.test(label(node)), '评论和@');
+    const tile = screen.one((node) => node.hittable && /^评论和@(?:按钮)?(?:$|[，,])/u.test(label(node)), '评论和@');
     onUnread(unreadReplyCount(screen, tile));
     await this.press(screen, tile);
     await this.run('wait', `label=${JSON.stringify(inboxTitle)}`, '8000');

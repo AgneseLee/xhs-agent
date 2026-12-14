@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { generateComment } from './src/comment-agent.mjs';
 import { loadConfig } from './src/config.mjs';
-import { act, likePosts, publish, scheduleStatus, tick, withApp } from './src/jobs.mjs';
+import { act, likePosts, publish, scheduleStatus, searchPosts, tick, withApp } from './src/jobs.mjs';
 import { launcherStatus, scheduleDomain, scheduleLabel, scheduleTarget } from './src/launcher.mjs';
 import { clock, validComment } from './src/rules.mjs';
 import { Busy, State } from './src/state.mjs';
@@ -119,31 +119,26 @@ function stopSchedule() {
 
 async function search(state, keywords, values) {
   const limit = integer(values.limit, 10, '--limit', 1, 200);
-  const minimum = integer(values['min-likes'], values.home ? 0 : 101, '--min-likes', 0, Number.MAX_SAFE_INTEGER);
-  const pages = integer(values.pages, 12, '--pages', 1, 100);
+  const minLikes = integer(values['min-likes'], values.home ? 0 : 101, '--min-likes', 0, Number.MAX_SAFE_INTEGER);
+  const pageLimit = integer(values.pages, 12, '--pages', 1, 100);
   const sources = values.home ? ['home'] : [...new Set(keywords.map((word) => word.trim()).filter(Boolean))];
   if (sources.length === 0 || (values.home && keywords.length)) throw new Error('传入关键词或 --home');
   return withApp(device, async (app) => {
     const results = [];
     for (const source of sources) {
-      const seen = new Set();
+      let found = 0;
       if (sources.length > 1) console.error(`正在搜索「${source}」`);
       try {
-        for await (const posts of app.pages(source, pages)) {
-          for (const post of posts) {
-            if (seen.has(post.id) || (post.likes ?? -1) < minimum) continue;
-            state.remember(post);
-            const { id, title, author, likes: countLabel } = post;
-            seen.add(id);
-            results.push({ id, title, author, minConfirmedLikes: countLabel, source });
-            if (seen.size >= limit) break;
-          }
-          if (seen.size >= limit) break;
+        for await (const post of searchPosts(app, source, { pageLimit, minLikes })) {
+          state.remember(post);
+          const { id, title, author, likes: countLabel } = post;
+          results.push({ id, title, author, minConfirmedLikes: countLabel, source });
+          if (++found >= limit) break;
         }
-        if (sources.length > 1) console.error(`「${source}」找到 ${seen.size} 篇`);
+        if (sources.length > 1) console.error(`「${source}」找到 ${found} 篇`);
       } catch (error) {
         if (sources.length === 1) throw error;
-        console.error(`「${source}」搜索中断，已找到 ${seen.size} 篇。 ${error.message}`);
+        console.error(`「${source}」搜索中断，已找到 ${found} 篇。 ${error.message}`);
         process.exitCode = 1;
       }
     }

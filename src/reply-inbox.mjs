@@ -21,6 +21,14 @@ export function unreadReplyCount(screen, tile) {
   return 0;
 }
 
+export function hasReplyHistoryLink(screen) {
+  return screen.nodes.some((node) => {
+    if (node.kind !== 'text' || !node.hittable || text(node) !== '查看历史消息') return false;
+    const footer = screen.parent(node);
+    return footer?.kind === 'group' && screen.parent(footer)?.kind === 'list';
+  });
+}
+
 export function replyNotices(screen) {
   if (!screen.nodes.some((node) => text(node) === inboxTitle) || screen.truncated) {
     throw new Error('无法读取完整的评论和@界面');

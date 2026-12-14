@@ -1,4 +1,4 @@
-import { generateComment } from './comment-agent.mjs';
+import { assessEngagement } from './comment-agent.mjs';
 import { replyToInbox } from './reply-job.mjs';
 import { clock, scheduledSlot } from './rules.mjs';
 import { App, PostInteractionError, targetStillMoving } from './app.mjs';
@@ -29,6 +29,27 @@ export async function withApp(options, work) {
     } catch (error) {
       if (!failed) throw error;
       console.error(error.message);
+    }
+  }
+}
+
+export async function* searchPosts(app, source, { pageLimit, minLikes }, assessPost = assessEngagement) {
+  const visited = new Set();
+  for await (const posts of app.pages(source, pageLimit)) {
+    for (const post of posts) {
+      if (visited.has(post.id) || (post.likes ?? -1) < minLikes) continue;
+      visited.add(post.id);
+      let detail;
+      try {
+        detail = await app.detail(post);
+      } catch (error) {
+        if (!targetStillMoving(error)) throw error;
+        continue;
+      }
+      if (!detail) continue;
+      const assessment = !detail.unsupported && await assessPost(detail.text);
+      await app.backTo(source);
+      if (assessment) yield post;
     }
   }
 }
@@ -114,9 +135,11 @@ export async function likePosts(app, state, targets, day) {
   return { requested: targets.length, confirmed: verified.size, actions };
 }
 
-async function runEngagementPost(app, state, day, job, selected, maxPages, detail) {
+async function runEngagementPost(app, state, day, job, selected, maxPages, assessPost, detail) {
   const { id, card, title, author, source, actions, message } = selected;
   const post = { id: card, title, author, source };
+  // Fresh selections already passed the filter. On resume, check before the first new action.
+  let needsScreening = !detail;
   const hasProgress = () => actions.some((kind) => {
     const action = state.action(kind, id);
     return action?.day === day && action.job === job;
@@ -139,8 +162,15 @@ async function runEngagementPost(app, state, day, job, selected, maxPages, detai
       const located = await app.locatePost(post, maxPages);
       if (located) detail = await app.detail(located);
     }
-    if (previous || detail?.id !== id || detail.unsupported
-      || !await act(app, state, kind, detail, post, { day, job, message })) {
+    const ready = !previous && detail?.id === id && !detail.unsupported;
+    if (ready && needsScreening) {
+      if (!await assessPost(detail.text)) {
+        state.discardEngagementPost(day, job, id);
+        return 'skipped';
+      }
+      needsScreening = false;
+    }
+    if (!ready || !await act(app, state, kind, detail, post, { day, job, message })) {
       if (hasProgress()) throw new PostInteractionError('无法继续处理已选帖子');
       state.discardEngagementPost(day, job, id);
       return 'unavailable';
@@ -156,9 +186,9 @@ async function runEngagementPost(app, state, day, job, selected, maxPages, detai
   return 'done';
 }
 
-async function tryEngagementPost(app, state, day, job, selected, maxPages, detail) {
+async function tryEngagementPost(app, state, day, job, selected, maxPages, assessPost, detail) {
   try {
-    return await runEngagementPost(app, state, day, job, selected, maxPages, detail);
+    return await runEngagementPost(app, state, day, job, selected, maxPages, assessPost, detail);
   } catch (error) {
     if (!(error instanceof PostInteractionError) && !targetStillMoving(error)) throw error;
     state.discardEngagementPost(day, job, selected.id);
@@ -167,14 +197,14 @@ async function tryEngagementPost(app, state, day, job, selected, maxPages, detai
   }
 }
 
-async function runEngagement(app, state, day, job, task, draftComment) {
+async function runEngagement(app, state, day, job, task, assessPost) {
   const source = task.type === 'search' ? task.keyword : 'home';
   const visited = new Set();
   const atLimit = () => state.engagementPostCounts(day, job).done >= task.postCount;
   const selected = state.activeEngagementPost(day, job);
   if (selected) {
     visited.add(selected.card);
-    await tryEngagementPost(app, state, day, job, selected, task.maxPages);
+    await tryEngagementPost(app, state, day, job, selected, task.maxPages, assessPost);
   }
   const needsLike = task.actions.includes('like');
   const needsComment = task.actions.includes('comment');
@@ -200,11 +230,15 @@ async function runEngagement(app, state, day, job, task, draftComment) {
           && (!task.minLikes || (app.likeCount(detail) ?? post.likes) >= task.minLikes)
           && (!needsLike || app.canLike(detail)) && (!needsComment || app.canComment(detail));
         if (eligible) {
-          const message = needsComment ? await draftComment(detail.text, state.commentTexts(day)) : undefined;
-          if (!needsComment || message) {
+          const assessment = await assessPost(detail.text, {
+            needsComment,
+            used: needsComment ? state.commentTexts(day) : undefined,
+          });
+          if (assessment) {
+            const { comment: message } = assessment;
             state.selectEngagementPost(day, job, post, detail.id, task.actions, message);
             const selected = { ...post, card: post.id, id: detail.id, actions: task.actions, message };
-            const result = await tryEngagementPost(app, state, day, job, selected, task.maxPages, detail);
+            const result = await tryEngagementPost(app, state, day, job, selected, task.maxPages, assessPost, detail);
             if (atLimit()) return;
             // Verification may leave the listing open on the profile instead.
             if (result === 'skipped' || (result === 'done' && needsComment)) continue scan;
@@ -225,17 +259,17 @@ function engagementProgress(state, day, task, job) {
   };
 }
 
-async function engageJob(app, state, day, task, job, draftComment = generateComment) {
+async function engageJob(app, state, day, task, job, assessPost = assessEngagement) {
   if (state.phase(day, job) !== 'done') {
     state.phase(day, job, 'engage');
-    await runEngagement(app, state, day, job, task, draftComment);
+    await runEngagement(app, state, day, job, task, assessPost);
     state.phase(day, job, 'done');
   }
   return { id: task.id, desc: task.desc, job, day, ...engagementProgress(state, day, task, job) };
 }
 
-export function engage(app, state, day, task, draftComment) {
-  return engageJob(app, state, day, task, taskJobName(task.id, day, state.latestTaskReset()), draftComment);
+export function engage(app, state, day, task, assessPost) {
+  return engageJob(app, state, day, task, taskJobName(task.id, day, state.latestTaskReset()), assessPost);
 }
 
 function engagementWindow(state, task, now, since, reset) {
@@ -350,7 +384,7 @@ async function runReplyTask(state, options, task, now, openApp) {
   };
 }
 
-export async function runTaskNow(state, options, task, { now = new Date(), openApp = withApp, rerunId } = {}) {
+export async function runTaskNow(state, options, task, { now = new Date(), openApp = withApp, rerunId, assessPost } = {}) {
   if (task.enabled === false) throw new TaskDisabled('该任务已关闭。');
   if (task.type === 'reply') return runReplyTask(state, options, task, now, openApp);
   const [current] = scheduleStatus(state, { schedule: [task] }, now).tasks;
@@ -367,7 +401,7 @@ export async function runTaskNow(state, options, task, { now = new Date(), openA
   const manualJob = current.status === 'done' ? requestedJob : current.manualRun;
   const job = manualJob ?? baseJob;
   if (task.type === 'publish') return publishTask(state, options, task, current.day, now, job, openApp);
-  return openApp(options, (app) => engageJob(app, state, current.day, task, job));
+  return openApp(options, (app) => engageJob(app, state, current.day, task, job, assessPost));
 }
 
 export async function runAllTasks(state, options, schedule, { rerunId, openApp = withApp }) {

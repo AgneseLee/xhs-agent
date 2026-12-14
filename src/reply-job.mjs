@@ -1,5 +1,5 @@
 import { generateComment } from './comment-agent.mjs';
-import { inboxPageLimit, replyNotices } from './reply-inbox.mjs';
+import { hasReplyHistoryLink, inboxPageLimit, replyNotices } from './reply-inbox.mjs';
 
 async function collectReplies(app, state, day) {
   const savedAnchor = state.setting('reply_inbox_anchor');
@@ -27,7 +27,8 @@ async function collectReplies(app, state, day) {
       onPage.add(row.id);
       if (!seen.has(row.id)) seen.set(row.id, row);
     }
-    if (reachedBoundary || (previous === null && seen.size >= unreadCount)) {
+    // The archive link ends the recent inbox even when its old anchor was moved into history.
+    if (reachedBoundary || (previous === null ? seen.size >= unreadCount : hasReplyHistoryLink(screen))) {
       reachedBoundary = true;
       break;
     }
