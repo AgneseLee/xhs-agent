@@ -33,7 +33,30 @@ export async function withApp(options, work) {
   }
 }
 
-export async function* searchPosts(app, source, { pageLimit, minLikes }, assessPost = assessEngagement) {
+async function examinePost(app, state, post, detail, assessPost, {
+  forEngagement = true, needsComment = false, used,
+} = {}) {
+  if (detail.unsupported || detail.promoted) return null;
+  const comments = detail.commentCount;
+  const likes = comments > 300 ? (app.likeCount(detail) ?? post.likes) : null;
+  const checkPromotion = likes > 1_000 && !state.hasPopularPost(detail.id);
+  if (!forEngagement && !checkPromotion) return null;
+
+  const assessment = await assessPost(detail.text, { needsComment, used, checkPromotion });
+  if (checkPromotion && assessment?.promotional === false) {
+    try {
+      const screenshot = await app.capturePostScreenshot(post, detail.id);
+      const { title, author } = post;
+      state.savePopularPost({ id: detail.id, title, author, text: detail.text, likes, comments, screenshot });
+    } catch (error) {
+      app.checkpoint();
+      console.error(`保存热门帖子 ${detail.id} 失败（${error.message}）`);
+    }
+  }
+  return assessment;
+}
+
+export async function* searchPosts(app, state, source, { pageLimit, minLikes }, assessPost = assessEngagement) {
   const visited = new Set();
   for await (const posts of app.pages(source, pageLimit)) {
     for (const post of posts) {
@@ -47,9 +70,9 @@ export async function* searchPosts(app, source, { pageLimit, minLikes }, assessP
         continue;
       }
       if (!detail) continue;
-      const assessment = !detail.unsupported && await assessPost(detail.text);
+      const assessment = await examinePost(app, state, post, detail, assessPost);
       await app.backTo(source);
-      if (assessment) yield post;
+      if (assessment?.eligible) yield post;
     }
   }
 }
@@ -164,7 +187,8 @@ async function runEngagementPost(app, state, day, job, selected, maxPages, asses
     }
     const ready = !previous && detail?.id === id && !detail.unsupported;
     if (ready && needsScreening) {
-      if (!await assessPost(detail.text)) {
+      const assessment = await examinePost(app, state, post, detail, assessPost);
+      if (!assessment?.eligible) {
         state.discardEngagementPost(day, job, id);
         return 'skipped';
       }
@@ -229,20 +253,19 @@ async function runEngagement(app, state, day, job, task, assessPost) {
           && !task.actions.some((kind) => state.action(kind, detail.id))
           && (!task.minLikes || (app.likeCount(detail) ?? post.likes) >= task.minLikes)
           && (!needsLike || app.canLike(detail)) && (!needsComment || app.canComment(detail));
-        if (eligible) {
-          const assessment = await assessPost(detail.text, {
-            needsComment,
-            used: needsComment ? state.commentTexts(day) : undefined,
-          });
-          if (assessment) {
-            const { comment: message } = assessment;
-            state.selectEngagementPost(day, job, post, detail.id, task.actions, message);
-            const selected = { ...post, card: post.id, id: detail.id, actions: task.actions, message };
-            const result = await tryEngagementPost(app, state, day, job, selected, task.maxPages, assessPost, detail);
-            if (atLimit()) return;
-            // Verification may leave the listing open on the profile instead.
-            if (result === 'skipped' || (result === 'done' && needsComment)) continue scan;
-          }
+        const assessment = await examinePost(app, state, post, detail, assessPost, {
+          forEngagement: eligible,
+          needsComment: eligible && needsComment,
+          used: eligible && needsComment ? state.commentTexts(day) : undefined,
+        });
+        if (eligible && assessment?.eligible) {
+          const { comment: message } = assessment;
+          state.selectEngagementPost(day, job, post, detail.id, task.actions, message);
+          const selected = { ...post, card: post.id, id: detail.id, actions: task.actions, message };
+          const result = await tryEngagementPost(app, state, day, job, selected, task.maxPages, assessPost, detail);
+          if (atLimit()) return;
+          // Verification may leave the listing open on the profile instead.
+          if (result === 'skipped' || (result === 'done' && needsComment)) continue scan;
         }
         await app.backTo(source);
       }

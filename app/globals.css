@@ -47,6 +47,13 @@ body {
 .service-message { grid-column: 1 / -1; padding-bottom: 10px; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
 
 main { padding-block: 36px 56px; }
+.console-tabs { display: flex; gap: 6px; margin-bottom: 24px; border-bottom: 1px solid var(--line-control); }
+.console-tabs button { border-color: transparent; border-radius: 0; background: transparent; color: var(--muted); }
+.console-tabs button[aria-pressed="true"] {
+  border-bottom: 2px solid var(--accent);
+  color: var(--accent-dark);
+  font-weight: 650;
+}
 .page-heading, .panel-heading, .editor-heading, .editor-footer {
   display: flex;
   align-items: center;
@@ -96,6 +103,14 @@ button.icon-button { display: inline-grid; place-items: center; width: 36px; hei
 button.close { font-size: 21px; line-height: 1; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; }
+.popular-empty { padding: 22px 20px; color: var(--muted); }
+.popular-post + .popular-post { border-top: 1px solid var(--line); }
+.popular-post summary { padding: 14px 20px; cursor: pointer; overflow-wrap: anywhere; }
+.popular-meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-left: 1em; color: var(--muted); font-size: 13px; }
+.popular-content { display: flex; flex-wrap: wrap; align-items: start; gap: 20px; padding: 0 20px 20px; }
+.popular-content p { flex: 1 1 320px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.popular-content a { display: block; width: min(100%, 320px); max-width: 100%; }
+.popular-content img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--radius); }
 .panel-heading { min-height: 65px; padding: 12px 20px; }
 .panel-actions { display: flex; align-items: center; gap: 8px; }
 .panel-actions select {

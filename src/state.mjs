@@ -5,14 +5,17 @@ import { DatabaseSync } from 'node:sqlite';
 
 export class Busy extends Error {}
 
+const tableExists = (db, name) => Boolean(db.prepare(
+  "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
+).get(name));
+
 export class State {
   constructor(directory, { readOnly = false } = {}) {
     const filename = resolve(directory, 'state.sqlite');
     if (readOnly && existsSync(filename)) {
       this.db = new DatabaseSync(filename, { readOnly: true });
-      this.hasEngagementPosts = Boolean(this.db.prepare(
-        "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'engagement_post'",
-      ).get());
+      this.hasEngagementPosts = tableExists(this.db, 'engagement_post');
+      this.hasPopularPosts = tableExists(this.db, 'popular_post');
       return;
     }
     if (!readOnly) mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -36,8 +39,13 @@ export class State {
         source TEXT NOT NULL, actions TEXT NOT NULL, message TEXT, done INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (day, job, id)
       );
+      CREATE TABLE IF NOT EXISTS popular_post (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL,
+        likes INTEGER NOT NULL, comments INTEGER NOT NULL, captured_at INTEGER NOT NULL, screenshot BLOB NOT NULL
+      );
     `);
     this.hasEngagementPosts = true;
+    this.hasPopularPosts = true;
   }
 
   close() {
@@ -125,6 +133,30 @@ export class State {
 
   target(id) {
     return this.db.prepare('SELECT * FROM target WHERE id = ?').get(id);
+  }
+
+  hasPopularPost(id) {
+    return this.hasPopularPosts && Boolean(this.db.prepare('SELECT 1 FROM popular_post WHERE id = ?').get(id));
+  }
+
+  savePopularPost({ id, title, author, text, likes, comments, screenshot }) {
+    this.db.prepare(`
+      INSERT OR IGNORE INTO popular_post (id, title, author, text, likes, comments, captured_at, screenshot)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, title, author, text, likes, comments, Date.now(), screenshot);
+  }
+
+  popularPosts() {
+    if (!this.hasPopularPosts) return [];
+    return this.db.prepare(`
+      SELECT id, title, author, text, likes, comments, captured_at AS capturedAt
+      FROM popular_post ORDER BY captured_at DESC, rowid DESC
+    `).all();
+  }
+
+  popularScreenshot(id) {
+    if (!this.hasPopularPosts) return undefined;
+    return this.db.prepare('SELECT screenshot FROM popular_post WHERE id = ?').get(id)?.screenshot;
   }
 
   phase(day, name, phase) {

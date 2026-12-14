@@ -16,6 +16,7 @@ const canPress = (node) => node.ref && node.enabled !== false;
 const feedCard = /^(?:笔记|视频)\s+(.+?)\s+来自(.+?)\s+(\S+)赞$/u;
 const cardCount = /^草稿箱\s*[·・]\s*(\d+)$/u;
 const likeControl = (node) => node.kind === 'button' && /^(?:点赞|已点赞|取消点赞)(?=\s|\d|$)/u.test(label(node));
+const commentCountLabel = /^评论[，,\s]*(\S+?)(?:\s*条)?$/u;
 const liked = (node) => node?.selected || /^(?:已点赞|取消点赞)/u.test(label(node ?? {}));
 const composer = (node) => exact('说点什么...')(node) || exact('说点什么…')(node);
 const historySource = /^来自(?:笔记|视频)\s*[·・]\s*(.+)$/u;
@@ -430,7 +431,24 @@ export class App {
     const description = heading && detail.nodes.find((node) => node.index === heading.index + 1
       && node.parentIndex === heading.parentIndex && node.hittable && isText(node));
     const text = [post.title, body, description && label(description)].filter(Boolean).join('\n');
-    return { screen: detail, toggle, videoLikeCount: video?.count, id: postId(post.author, body), text };
+    const commentCounts = detail.nodes.filter((node) => node.kind === 'button')
+      .map((node) => likes(commentCountLabel.exec(label(node))?.[1])).filter((count) => count !== null);
+    const commentCount = commentCounts.length === 1 ? commentCounts[0] : null;
+    const promoted = detail.nodes.some((node) => /^(?:广告|广告推广|商业合作|品牌合作|赞助)$/u.test(label(node)));
+    return { screen: detail, toggle, videoLikeCount: video?.count, commentCount, promoted, id: postId(post.author, body), text };
+  }
+
+  async capturePostScreenshot(post, id) {
+    const verifyPost = async () => {
+      if (this.readDetail(await this.snapshot(), post).id !== id) throw new Error('截屏时无法确认仍在同一帖子');
+    };
+    await verifyPost();
+    const { stdout } = await exec('adb', ['-s', this.serial, 'exec-out', 'screencap', '-p'], {
+      encoding: 'buffer', timeout: 10_000, maxBuffer: 16 * 1024 * 1024,
+    });
+    if (stdout.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('截屏格式无效');
+    await verifyPost();
+    return stdout;
   }
 
   async sendLike(detail, commit, post) {

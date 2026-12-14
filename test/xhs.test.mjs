@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { GET as popularPostsRequest } from '../app/api/popular/route.js';
 import { App, PostInteractionError, Screen, cards, historyContains, likesInProfile } from '../src/app.mjs';
 import { assessEngagement, generateComment } from '../src/comment-agent.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -12,7 +13,7 @@ import {
 } from '../src/jobs.mjs';
 import { replyNotices, replyThreadState } from '../src/reply-inbox.mjs';
 import { replyToInbox } from '../src/reply-job.mjs';
-import { clock, draftTime, likes, scheduledSlot, validComment } from '../src/rules.mjs';
+import { clock, draftTime, likes, postId, scheduledSlot, validComment } from '../src/rules.mjs';
 import { Busy, State } from '../src/state.mjs';
 
 function useState(t) {
@@ -62,17 +63,17 @@ test('the comment agent receives actual prose and its output is checked before u
     "assert.equal(args[args.indexOf('--model') + 1], 'gpt-6.1-sol');",
     "assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');",
     "const schema = JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));",
-    "const { post, used, context, needsComment } = JSON.parse(readFileSync(0, 'utf8'));",
+    "const { post, used, context, needsComment, checkPromotion } = JSON.parse(readFileSync(0, 'utf8'));",
     "if (post === '模拟生成超时') {",
     "  process.on('SIGTERM', () => process.exit(1));",
     "  setInterval(() => {}, 1_000);",
     "  await new Promise(() => {});",
     "}",
     "if (needsComment !== undefined) {",
-    "  assert.deepEqual(schema.required, ['eligible', 'comment', 'evidence']);",
+    "  assert.deepEqual(schema.required, ['eligible', 'promotional', 'comment', 'evidence']);",
     "  assert.ok(post.includes('#'));",
     "  if (post.includes('故意乱码')) console.log('garbled');",
-    "  else console.log(JSON.stringify({ eligible: !post.includes('#Apple'), comment: needsComment ? "
+    "  else console.log(JSON.stringify({ eligible: !post.includes('#Apple'), promotional: checkPromotion ? post.includes('下单') : null, comment: needsComment ? "
       + JSON.stringify(expected) + " : null, evidence: post.includes('模拟假引用') ? '没有出现过的证据' : '鸭子单腿站着睡觉' }));",
     "  process.exit(0);",
     "}",
@@ -108,17 +109,22 @@ test('the comment agent receives actual prose and its output is checked before u
     assert.rejects(generateComment('模拟生成超时', undefined, { ...reply, timeout }), /Codex 生成回复超时/),
   ]);
   assert.equal(comment, null);
-  const [likeOnly, withComment, brand, noEvidence, invalid, duplicate] = await Promise.all([
+  const [likeOnly, withComment, brand, noEvidence, invalid, duplicate, ad] = await Promise.all([
     assessEngagement(text, { binary }),
     assessEngagement(text, { binary, needsComment: true }),
-    assessEngagement(text + ' #Apple', { binary, needsComment: true }),
+    assessEngagement(text + ' #Apple', { binary, needsComment: true, checkPromotion: true }),
     assessEngagement(text + '\n模拟假引用', { binary }),
     assessEngagement(text + '\n故意乱码', { binary }),
     assessEngagement(text, { binary, needsComment: true, used: new Set([expected]) }),
+    assessEngagement(text + '\n广告请下单', { binary, needsComment: true, checkPromotion: true }),
   ]);
-  assert.deepEqual(likeOnly, { comment: null });
-  assert.deepEqual(withComment, { comment: expected });
-  assert.deepEqual([brand, noEvidence, invalid, duplicate], [null, null, null, null]);
+  assert.deepEqual(likeOnly, { eligible: true, comment: null, promotional: null });
+  assert.deepEqual(withComment, { eligible: true, comment: expected, promotional: null });
+  assert.deepEqual(brand, { eligible: false, comment: null, promotional: false });
+  assert.deepEqual(ad, { eligible: false, comment: null, promotional: true });
+  assert.equal(invalid, null);
+  assert.equal(noEvidence.eligible, false);
+  assert.equal(duplicate.eligible, false);
 });
 
 test('the reply inbox opens when its button label includes the unread count', async () => {
@@ -571,6 +577,7 @@ test('video likes wait fifteen seconds and recheck the post and heart before tap
     app.press = async (screen, node) => pressed.push(screen.ref(node));
     const detail = await app.detail(post);
     assert.equal(app.likeCount(detail), hasSeekBar ? (selected ? 18 : 17) : null);
+    assert.equal(detail.commentCount, 1);
     let committed = false;
     const result = app.sendLike(detail, (send) => {
       committed = true;
@@ -911,7 +918,7 @@ test('manual execution resumes an expired task and keeps its completed posts', a
   assert.equal(dueEngagement(state, config.schedule, now), undefined);
   const openApp = (_, work) => work(app);
   const noDevice = () => assert.fail('must not open the device again');
-  const assessPost = async () => ({ comment: null });
+  const assessPost = async () => ({ eligible: true, comment: null });
   const result = await state.exclusive(() => runTaskNow(state, {}, task, { now, openApp, assessPost }));
   assert.equal(result.posts.done, 2);
   assert.deepEqual(sent, [next.id]);
@@ -1005,7 +1012,7 @@ test('reset opens a fresh round, preserves history, and skips elapsed automatic 
     async verifyLike() { return true; },
   };
   const run = await runTaskNow(state, {}, task, {
-    now, openApp: (_, work) => work(app), assessPost: async () => ({ comment: null }),
+    now, openApp: (_, work) => work(app), assessPost: async () => ({ eligible: true, comment: null }),
   });
   assert.equal(run.posts.done, 1);
   assert.deepEqual(liked, [nextPost.id]);
@@ -1193,7 +1200,7 @@ test('paired search resumes a reserved post across database connections and neve
       return true;
     },
   };
-  const assess = async (text) => ({ comment: text + '短评' });
+  const assess = async (text) => ({ eligible: true, comment: text + '短评' });
   await assert.rejects(engage(app, state, day, task, assess), /评论前连接中断/);
   assert.deepEqual(sent, [['like', 'detail-a']]);
   assert.equal(state.activeEngagementPost(day, 'search').card, 'a');
@@ -1246,7 +1253,7 @@ test('an unconfirmed post is skipped and later posts fill the target', async (t)
         async verifyComment(post) { assert.equal(post.id, 'a'); return false; },
       };
 
-      const result = await engage(app, state, day, task, async (text) => ({ comment: text }));
+      const result = await engage(app, state, day, task, async (text) => ({ eligible: true, comment: text }));
       assert.deepEqual(result.posts, { done: 2, pending: 0, total: 2, target: 2 });
       assert.deepEqual(result.comment, { done: 2, pending: 1, total: 3 });
       assert.equal(state.action('like', 'a').status, 'done');
@@ -1276,7 +1283,7 @@ test('comment-first engagement reopens the selected post before liking it', asyn
     async verifyLike() { return true; },
   };
   const task = { id: 2, type: 'home', actions: ['comment', 'like'], postCount: 1, minLikes: 0, maxPages: 1 };
-  const result = await engage(app, state, day, task, async () => ({ comment: '散步的短评' }));
+  const result = await engage(app, state, day, task, async () => ({ eligible: true, comment: '散步的短评' }));
   assert.deepEqual(steps, ['comment', 'locate', 'like']);
   assert.equal(result.posts.done, 1);
 });
@@ -1308,9 +1315,9 @@ test('manual search yields only approved posts and returns to the listing before
     },
   };
   const results = [];
-  for await (const post of searchPosts(app, source, { pageLimit: 2, minLikes: 101 }, async (text) => {
+  for await (const post of searchPosts(app, {}, source, { pageLimit: 2, minLikes: 101 }, async (text) => {
     screened.push(text);
-    return text === daily.title ? { comment: null } : null;
+    return text === daily.title ? { eligible: true, comment: null } : null;
   })) {
     assert.equal(inDetail, false);
     results.push(post);
@@ -1319,6 +1326,63 @@ test('manual search yields only approved posts and returns to the listing before
   assert.deepEqual(results, [daily]);
   assert.deepEqual(opened, [ad.id, unsupported.id, daily.id]);
   assert.deepEqual(screened, [ad.title, daily.title]);
+});
+
+test('manual searches archive only confirmed popular nonpromotional posts, once across sources', async (t) => {
+  const { dir, state } = useState(t);
+  t.after(() => state.close());
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jcKcAAAAASUVORK5CYII=', 'base64');
+  const observed = [
+    { title: '点赞刚好 1000', likes: 1_000, comments: 301 },
+    { title: '评论刚好 300', likes: 1_001, comments: 300 },
+    { title: '读不到评论数', likes: 1_800, comments: null },
+    { title: '官方广告标识', likes: 2_000, comments: 350, promoted: true },
+    { title: '找我下单', likes: 2_001, comments: 350, promotional: true },
+    { title: '推广意图未知', likes: 2_001, comments: 350, promotional: null },
+    { title: '普通品牌晒单', likes: 1_001, comments: 301, promotional: false },
+  ];
+  const screenshots = [];
+  const assessments = [];
+  const app = {
+    async *pages(source) {
+      yield observed.map((post) => ({ ...post, source, id: `${source}:${post.title}`, author: '作者' }));
+    },
+    async detail(post) {
+      return { id: postId(post.author, post.title), text: post.title, commentCount: post.comments, promoted: post.promoted };
+    },
+    async backTo() {},
+    likeCount() { return null; },
+    async capturePostScreenshot(post) { screenshots.push(post.title); return png; },
+  };
+  for (const source of ['home', '鸭子']) {
+    for await (const post of searchPosts(app, state, source, { pageLimit: 1, minLikes: 0 }, async (text, options) => {
+      assessments.push([source, text, options.checkPromotion]);
+      return { eligible: false, promotional: observed.find(({ title }) => title === text).promotional };
+    })) assert.fail(`ineligible search result ${post.title}`);
+  }
+  assert.deepEqual(screenshots, ['普通品牌晒单']);
+  assert.deepEqual(assessments.filter(([, , checkPromotion]) => checkPromotion), [
+    ['home', '找我下单', true], ['home', '推广意图未知', true], ['home', '普通品牌晒单', true],
+    ['鸭子', '找我下单', true], ['鸭子', '推广意图未知', true],
+  ]);
+
+  const before = process.env.XHS_STATE_DIR;
+  t.after(() => {
+    if (before === undefined) delete process.env.XHS_STATE_DIR;
+    else process.env.XHS_STATE_DIR = before;
+  });
+  process.env.XHS_STATE_DIR = dir;
+  const request = (query = '', host = '127.0.0.1:3000') => (
+    new Request(`http://${host}/api/popular${query}`, { headers: { host } })
+  );
+  const [{ id, likes: savedLikes, comments: savedComments, text, screenshot }] =
+    (await popularPostsRequest(request()).json()).posts;
+  assert.deepEqual([savedLikes, savedComments, text, screenshot], [1_001, 301, '普通品牌晒单', undefined]);
+  const image = popularPostsRequest(request(`?image=${id}`));
+  assert.equal(image.headers.get('Content-Type'), 'image/png');
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  assert.equal(popularPostsRequest(request('?image=../state.sqlite')).status, 400);
+  assert.equal(popularPostsRequest(request('', 'example.test')).status, 403);
 });
 
 test('home and search skip ads and continue to the next post before any new interaction', async (t) => {
@@ -1344,7 +1408,9 @@ test('home and search skip ads and continue to the next post before any new inte
         checkpoint() {},
         async *pages() { yield withComment ? posts : posts.slice(1); },
         async locatePost() { return oldAd; },
-        async detail(post) { return { id: post.id, text: post.title }; },
+        async detail(post) { return { id: post.id, text: post.title, commentCount: 301 }; },
+        likeCount() { return 1_001; },
+        async capturePostScreenshot(post) { return Buffer.from(post.title); },
         async backTo() {},
         canLike() { return true; },
         canComment() { return true; },
@@ -1355,16 +1421,18 @@ test('home and search skip ads and continue to the next post before any new inte
           return true;
         },
       };
-      const result = await engage(app, state, day, task, async (text, { needsComment = false } = {}) => {
-        assessed.push([text, needsComment]);
-        return text === lifePost.title ? { comment: needsComment ? '鸭鸭今日步数已达标' : null } : null;
+      const result = await engage(app, state, day, task, async (text, { needsComment, checkPromotion }) => {
+        assessed.push([text, needsComment, checkPromotion]);
+        if (text !== lifePost.title) return { eligible: false, promotional: true };
+        return { eligible: true, promotional: false, comment: needsComment ? '鸭鸭今日步数已达标' : null };
       });
-      assert.deepEqual(assessed, [...(withComment ? [[oldAd.title, false]] : []),
-        [newAd.title, withComment], [lifePost.title, withComment]]);
+      assert.deepEqual(assessed, [...(withComment ? [[oldAd.title, false, true]] : []),
+        [newAd.title, withComment, true], [lifePost.title, withComment, true]]);
       assert.deepEqual(sent, [['like', lifePost.id], ...(withComment ? [['comment', lifePost.id, '鸭鸭今日步数已达标']] : [])]);
       assert.deepEqual(result.posts, { done: 1, pending: 0, total: 1, target: 1 });
       assert.equal(state.action('like', newAd.id), undefined);
       assert.equal(state.action('comment', oldAd.id), undefined);
+      assert.deepEqual(state.popularPosts().map(({ id }) => id), [lifePost.id]);
     });
   }
 });
@@ -1403,7 +1471,7 @@ test('an edited schedule can search one keyword and run comments only', async (t
       return true;
     },
   };
-  const result = await engage(app, state, due.day, due.task, async (text) => ({ comment: text }));
+  const result = await engage(app, state, due.day, due.task, async (text) => ({ eligible: true, comment: text }));
   assert.equal(result.posts.done, 10);
   assert.equal(result.comment.done, 10);
   assert.equal(result.like.total, 0);

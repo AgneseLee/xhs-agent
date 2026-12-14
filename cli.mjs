@@ -129,7 +129,7 @@ async function search(state, keywords, values) {
       let found = 0;
       if (sources.length > 1) console.error(`正在搜索「${source}」`);
       try {
-        for await (const post of searchPosts(app, source, { pageLimit, minLikes })) {
+        for await (const post of searchPosts(app, state, source, { pageLimit, minLikes })) {
           state.remember(post);
           const { id, title, author, likes: countLabel } = post;
           results.push({ id, title, author, minConfirmedLikes: countLabel, source });

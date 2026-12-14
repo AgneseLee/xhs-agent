@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ActionMenu } from './action-menu.jsx';
+import { PopularPosts } from './popular-posts.jsx';
 import { TaskForm, taskTypes } from './task-form.jsx';
 import { sortTasksByStartTime } from './task-order.mjs';
 
@@ -144,6 +145,28 @@ function taskStatus(current, enabled) {
 }
 
 export default function ConsolePage() {
+  const [showPopular, setShowPopular] = useState(false);
+  return (
+    <>
+      <header className="topbar">
+        <div className="shell topbar-content">
+          <div className="brand"><span className="brand-mark" aria-hidden="true" />小红书任务控制台</div>
+          <LauncherControls />
+        </div>
+      </header>
+      <main className="shell">
+        <nav className="console-tabs" aria-label="控制台页面">
+          <button type="button" aria-pressed={!showPopular} aria-controls="tasks-view" onClick={() => setShowPopular(false)}>定时任务</button>
+          <button type="button" aria-pressed={showPopular} aria-controls="popular-view" onClick={() => setShowPopular(true)}>热门帖子</button>
+        </nav>
+        <div id="tasks-view" hidden={showPopular}><TaskPanel /></div>
+        <div id="popular-view" hidden={!showPopular}>{showPopular && <PopularPosts request={request} />}</div>
+      </main>
+    </>
+  );
+}
+
+function TaskPanel() {
   const [snapshot, setSnapshot] = useState(null);
   const [sortByStartTime, setSortByStartTime] = useState(true);
   const [progress, setProgress] = useState(null);
@@ -347,13 +370,6 @@ export default function ConsolePage() {
 
   return (
     <>
-      <header className="topbar">
-        <div className="shell topbar-content">
-          <div className="brand"><span className="brand-mark" aria-hidden="true" />小红书任务控制台</div>
-          <LauncherControls />
-        </div>
-      </header>
-      <main className="shell">
         <div className="page-heading">
           <div>
             <h1>定时任务</h1>
@@ -470,7 +486,6 @@ export default function ConsolePage() {
         </section>
         {editor && <TaskForm task={editor} saving={saving} error={error} onSave={saveTask}
           onClose={() => { setEditor(null); setError(''); }} />}
-      </main>
     </>
   );
 }
