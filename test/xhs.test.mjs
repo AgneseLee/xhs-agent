@@ -22,7 +22,7 @@ function useState(t) {
   return { dir, state: new State(dir) };
 }
 
-test('18:10 Beijing cutoff selects a single most recent publish slot after downtime', () => {
+test('scheduledSlot finds the latest 18:10 Beijing slot', () => {
   const before = new Date('2026-12-05T10:09:59Z');
   const after = new Date('2026-12-05T10:10:00Z');
   assert.deepEqual(clock(before), { day: '2026-12-05', time: '18:09:59' });
@@ -1513,8 +1513,67 @@ test('tick yields only at the configured publication time and uses that slot for
   assert.equal(open.mock.callCount(), 0);
 
   state.phase(day, 'home', 'done');
-  const published = await tick(state, {}, config, new Date(`${day}T18:17:00+08:00`));
+  const slot = new Date(`${day}T18:17:00+08:00`);
+  t.mock.method(Date, 'now', () => slot.getTime());
+  const published = await tick(state, {}, config, slot);
   assert.deepEqual(published, [{ id: 3, desc: '发布草稿', slot: day, status: 'empty' }]);
   assert.equal(open.mock.callCount(), 1);
   assert.equal(state.phase(day, 'drafts'), 'done');
+});
+
+test('scheduled publication skips earlier slots and can publish in the next scheduled minute', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const task = { id: 3, desc: '发布草稿', type: 'publish', starttime: '18:10', yieldBeforeSeconds: 0 };
+  const config = { schedule: [task] };
+  state.setting('schedule_started', '2026-12-01');
+  let now;
+  t.mock.method(Date, 'now', () => now.getTime());
+  const noDevice = () => assert.fail('must skip the expired publication slot');
+  for (const [datetime, status] of [
+    ['2026-12-05T18:09:59+08:00', 'upcoming'],
+    ['2026-12-05T18:11:00+08:00', 'missed'],
+    ['2026-12-06T00:00:00+08:00', 'upcoming'],
+  ]) {
+    now = new Date(datetime);
+    assert.equal(scheduleStatus(state, config, now).tasks[0].status, status);
+    assert.deepEqual(await tick(state, {}, config, now, noDevice), []);
+  }
+
+  now = new Date('2026-12-06T18:10:59.999+08:00');
+  assert.equal(scheduleStatus(state, config, now).tasks[0].status, 'due');
+  const send = t.mock.fn();
+  const app = {
+    oldestDraft: async () => ({ row: { title: '草稿' } }),
+    publish: (_, commit) => commit(send),
+  };
+  const [result] = await tick(state, {}, config, now, (_, work) => work(app));
+  assert.equal(result.status, 'published');
+  assert.equal(result.slot, '2026-12-06');
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(state.action('publish', '2026-12-05'), undefined);
+  assert.equal(scheduleStatus(state, config, now).tasks[0].status, 'done');
+});
+
+test('scheduled publication does not tap or record a pending result after the minute expires', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const day = '2026-12-05';
+  const task = { id: 3, type: 'publish', starttime: '18:10', yieldBeforeSeconds: 0 };
+  const config = { schedule: [task] };
+  const now = new Date(`${day}T18:10:45+08:00`);
+  let currentTime = now.getTime();
+  t.mock.method(Date, 'now', () => currentTime);
+  const app = {
+    oldestDraft: async () => ({ row: { title: '草稿' } }),
+    publish(_, commit) {
+      currentTime = Date.parse(`${day}T18:11:00+08:00`);
+      return commit(() => assert.fail('must not tap publish after the deadline'));
+    },
+  };
+  const [result] = await tick(state, {}, config, now, (_, work) => work(app));
+  assert.equal(result.status, 'missed');
+  assert.equal(state.action('publish', day), undefined);
+  assert.equal(state.pendingPublish(), undefined);
+  assert.equal(scheduleStatus(state, config, new Date(currentTime)).tasks[0].status, 'missed');
 });

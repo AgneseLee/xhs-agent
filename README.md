@@ -48,7 +48,7 @@ npm test
 - `actions` 支持 `["like"]`、`["comment"]`，也可以包含两项。每篇按数组顺序执行，全部动作已确认才计入 `postCount`。选中的帖子先记入 SQLite，续跑时先处理该帖。已在当天互动过的帖子会跳过。
 - `minLikes` 默认 100，设为 0 可取消最低点赞数限制。`maxPages` 默认 30。候选不足时按实际完成篇数记录。
 - `startWindowMinutes` 默认 10 分钟，`runWindowMinutes` 默认 60 分钟，都从 `starttime` 起算。四项都可省略。互动时间重叠时，按列表顺序选择到期任务。
-- 每天可配置一个发布任务。任务发布最老的草稿。错过多天时只处理最近到期的一次。`yieldBeforeSeconds` 指定在发布时间前多少秒暂停互动。
+- 每天可配置一个发布任务。定时发布仅在北京时间 `starttime` 所在的一分钟内点击发布，错过当天时段就跳过。`yieldBeforeSeconds` 指定在发布时间前多少秒暂停互动。
 
 调整已有任务时保留 `id`，当天进度会继续使用。已经选中的帖子继续执行选中时保存的动作。新增任务用新的 `id`，删除条目可停用对应任务。每次 `tick` 都会重新读取配置。可用 `node cli.mjs schedule-plist > /dev/null` 检查配置。
 

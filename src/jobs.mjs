@@ -8,6 +8,8 @@ const jobName = (id) => ({ 1: 'search', 2: 'home', 3: 'drafts' })[id] ?? String(
 const taskJobName = (id, day, reset) => reset?.day === day ? `reset:${reset.id}:${jobName(id)}` : jobName(id);
 const startsAfterReset = (slot, reset) => !reset || slot.start > reset.at;
 const publicationId = (id, day, job) => job === jobName(id) ? day : job;
+const publicationWindowMs = 60_000;
+class PublicationExpired extends Error {}
 export class YieldForPublish extends Error {}
 export class BatchAlreadyStarted extends Error {}
 export class TaskDisabled extends Error {}
@@ -77,16 +79,24 @@ export async function* searchPosts(app, state, source, { pageLimit, minLikes }, 
   }
 }
 
-export async function publish(app, state, day, now, apply, job = 'drafts', id = day) {
+function checkPublicationDeadline(deadline) {
+  if (Date.now() >= deadline) throw new PublicationExpired();
+}
+
+export async function publish(app, state, day, now, apply, job = 'drafts', id = day, deadline = Infinity) {
+  checkPublicationDeadline(deadline);
   const pending = state.pendingPublish();
   if (apply && pending) throw new Error(`发布 ${pending.id} 结果待确认，请先检查手机并运行 resolve-publish`);
   if (apply && state.attempted('publish', id)) return { slot: day, status: 'already-handled' };
   const draft = await app.oldestDraft(now);
+  checkPublicationDeadline(deadline);
   if (!draft) return { slot: day, status: 'empty' };
   const { title, date } = draft.row;
   if (!apply) return { slot: day, status: 'preview', title, date };
-  await app.publish(draft, (send) =>
-    state.commit({ kind: 'publish', id, day, job, detail: title }, send));
+  await app.publish(draft, (send) => {
+    checkPublicationDeadline(deadline);
+    return state.commit({ kind: 'publish', id, day, job, detail: title }, send);
+  });
   return { slot: day, status: 'published', title, date };
 }
 
@@ -314,7 +324,7 @@ export function dueEngagement(state, schedule, now, since = '', reset = state.la
   }
 }
 
-function publicationDue(state, task, slot, since, reset) {
+function publicationEligible(state, task, slot, since, reset) {
   const { day } = slot;
   if (task.enabled === false || day < since || !startsAfterReset(slot, reset)
     || state.phase(day, taskJobName(task.id, day, reset)) === 'done') {
@@ -348,9 +358,9 @@ export function scheduleStatus(state, config, now = new Date()) {
     }
     if (task.type === 'publish') {
       const slot = scheduledSlot(now, task.starttime);
-      const due = publicationDue(state, task, slot, since, reset)
-        && state.action('publish', slot.day)?.status !== 'done';
-      const runDay = pending?.day ?? (due ? slot.day : day);
+      const expired = slot.day === day && now >= slot.start + publicationWindowMs;
+      const due = slot.day === day && !expired && publicationEligible(state, task, slot, since, reset);
+      const runDay = pending?.day ?? day;
       const job = taskJobName(task.id, runDay, reset);
       const manual = state.latestManualRun(runDay, job);
       const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
@@ -360,7 +370,9 @@ export function scheduleStatus(state, config, now = new Date()) {
       if (pending) status = 'pending-confirmation';
       else if (task.enabled === false) status = 'disabled';
       else if (phase === 'done' || actionStatus === 'done') status = 'done';
-      else if (manual || (reset?.day === runDay && phase)) status = 'resumable';
+      else if (manual) status = 'resumable';
+      else if (expired && startsAfterReset(slot, reset)) status = phase ? 'expired' : 'missed';
+      else if (reset?.day === runDay && phase) status = 'resumable';
       else if (due) status = 'due';
       return { ...task, day: runDay, status, phase, actionStatus, manualRun: manual?.name };
     }
@@ -389,10 +401,11 @@ export function scheduleStatus(state, config, now = new Date()) {
   };
 }
 
-async function publishTask(state, options, task, day, now, job, openApp = withApp) {
+async function publishTask(state, options, task, day, now, job, openApp, deadline = Infinity) {
+  checkPublicationDeadline(deadline);
   const actionId = publicationId(task.id, day, job);
   if (actionId !== day) state.phase(day, job, 'publish');
-  const result = await openApp(options, (app) => publish(app, state, day, now, true, job, actionId));
+  const result = await openApp(options, (app) => publish(app, state, day, now, true, job, actionId, deadline));
   state.phase(day, job, 'done');
   return { id: task.id, desc: task.desc, ...result };
 }
@@ -460,20 +473,24 @@ export async function tick(state, options, config, now = new Date(), openApp = w
   let pauseAt = Infinity;
   if (publication) {
     const slot = scheduledSlot(now, publication.starttime);
+    const deadline = slot.start + publicationWindowMs;
     const job = taskJobName(publication.id, slot.day, reset);
     const { id, desc } = publication;
-    if (publicationDue(state, publication, slot, since, reset)) {
+    if (slot.day === day && now < deadline && !state.pendingPublish()
+      && publicationEligible(state, publication, slot, since, reset)) {
       try {
-        output.push(await publishTask(state, options, publication, slot.day, now, job, openApp));
+        output.push(await publishTask(state, options, publication, slot.day, now, job, openApp, deadline));
       } catch (error) {
-        output.push({ id, desc, job, slot: slot.day, error: error.message });
+        output.push(error instanceof PublicationExpired
+          ? { id, desc, job, slot: slot.day, status: 'missed' }
+          : { id, desc, job, slot: slot.day, error: error.message });
       }
     }
     if (state.pendingPublish()?.day === day) return output;
     const nextPublicationAt = slot.start + 86_400_000;
     const nextDay = clock(new Date(nextPublicationAt)).day;
     if (publication.yieldBeforeSeconds
-      && publicationDue(state, publication, { day: nextDay, start: nextPublicationAt }, since, reset)) {
+      && publicationEligible(state, publication, { day: nextDay, start: nextPublicationAt }, since, reset)) {
       pauseAt = nextPublicationAt - publication.yieldBeforeSeconds * 1_000;
     }
   }
