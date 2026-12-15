@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { ActionMenu } from './action-menu.jsx';
+import { ConfirmationDialog } from './confirmation-dialog.jsx';
 import { PopularPosts } from './popular-posts.jsx';
 import { TaskForm, taskTypes } from './task-form.jsx';
 import { sortTasksByStartTime } from './task-order.mjs';
@@ -26,7 +27,7 @@ async function request(path, options) {
   return data;
 }
 
-function LauncherControls() {
+function LauncherControls({ requestConfirmation }) {
   const [launcher, setLauncher] = useState(null);
   const [statusError, setStatusError] = useState('');
   const [operation, setOperation] = useState(null);
@@ -56,9 +57,19 @@ function LauncherControls() {
     };
   }, [operation]);
 
-  async function toggle() {
-    const action = launcher.loaded ? 'stop' : 'start';
-    if (action === 'start' && !window.confirm('启动后会立即检查所有到期任务，包括草稿发布。启动定时服务？')) return;
+  function toggle() {
+    if (launcher.loaded) {
+      updateLauncher('stop');
+      return;
+    }
+    requestConfirmation({
+      title: '启动定时服务？',
+      message: '启动后会立即检查所有到期任务，包括草稿发布。',
+      onConfirm: () => updateLauncher('start'),
+    });
+  }
+
+  async function updateLauncher(action) {
     setOperation(action);
     setOperationError('');
     try {
@@ -146,12 +157,13 @@ function taskStatus(current, enabled) {
 
 export default function ConsolePage() {
   const [showPopular, setShowPopular] = useState(false);
+  const [confirmation, setConfirmation] = useState(null);
   return (
     <>
       <header className="topbar">
         <div className="shell topbar-content">
           <div className="brand"><span className="brand-mark" aria-hidden="true" />小红书任务控制台</div>
-          <LauncherControls />
+          <LauncherControls requestConfirmation={setConfirmation} />
         </div>
       </header>
       <main className="shell">
@@ -159,14 +171,15 @@ export default function ConsolePage() {
           <button type="button" aria-pressed={!showPopular} aria-controls="tasks-view" onClick={() => setShowPopular(false)}>定时任务</button>
           <button type="button" aria-pressed={showPopular} aria-controls="popular-view" onClick={() => setShowPopular(true)}>热门帖子</button>
         </nav>
-        <div id="tasks-view" hidden={showPopular}><TaskPanel /></div>
+        <div id="tasks-view" hidden={showPopular}><TaskPanel requestConfirmation={setConfirmation} /></div>
         <div id="popular-view" hidden={!showPopular}>{showPopular && <PopularPosts request={request} />}</div>
       </main>
+      {confirmation && <ConfirmationDialog {...confirmation} onClose={() => setConfirmation(null)} />}
     </>
   );
 }
 
-function TaskPanel() {
+function TaskPanel({ requestConfirmation }) {
   const [snapshot, setSnapshot] = useState(null);
   const [sortByStartTime, setSortByStartTime] = useState(true);
   const [progress, setProgress] = useState(null);
@@ -287,9 +300,11 @@ function TaskPanel() {
   }
 
   function deleteTask(task) {
-    if (window.confirm(`删除「${task.desc}」？任务执行历史将保留。`)) {
-      save(tasks.filter((entry) => entry.id !== task.id), '任务已删除。');
-    }
+    requestConfirmation({
+      title: `删除「${task.desc}」？`,
+      message: '任务执行历史将保留。',
+      onConfirm: () => save(tasks.filter((entry) => entry.id !== task.id), '任务已删除。'),
+    });
   }
 
   function moveTask(index, offset) {
@@ -299,8 +314,15 @@ function TaskPanel() {
     save(schedule, '执行顺序已更新。');
   }
 
+  function confirmReset() {
+    requestConfirmation({
+      title: '重置今天的所有任务？',
+      message: '本轮进度归零，执行历史会保留。\n已过开始时间的任务可手动执行。',
+      onConfirm: resetTasks,
+    });
+  }
+
   async function resetTasks() {
-    if (!window.confirm('重置今天的所有任务？本轮进度归零，执行历史会保留。\n已过开始时间的任务可手动执行。')) return;
     setResetting(true);
     setError('');
     setFeedback('');
@@ -321,7 +343,7 @@ function TaskPanel() {
     }
   }
 
-  async function runNow(task, status) {
+  function runNow(task, status) {
     const rerun = status === 'done';
     let actions;
     if (task.type === 'publish') actions = '发布最老的一条草稿';
@@ -329,16 +351,20 @@ function TaskPanel() {
     else actions = task.actions.map((action) => action === 'like' ? '点赞' : '评论').join(' → ');
     const confirmDetail = rerun ? '\n本次会开启新一轮。'
       : task.actions ? '\n已选中的帖子会沿用选中时保存的动作。' : '';
-    if (!window.confirm(`立即执行「${task.desc}」？\n本次操作为${actions}。${confirmDetail}`)) return;
-
-    await submitRun({ id: task.id, rerunId: rerun ? crypto.randomUUID() : undefined }, task.id);
+    requestConfirmation({
+      title: `立即执行「${task.desc}」？`,
+      message: `本次操作为${actions}。${confirmDetail}`,
+      onConfirm: () => submitRun({ id: task.id, rerunId: rerun ? crypto.randomUUID() : undefined }, task.id),
+    });
   }
 
-  async function runAll() {
+  function runAll() {
     const publication = enabledTasks.some((task) => task.type === 'publish') ? '\n本次包含草稿发布。' : '';
-    if (!window.confirm(`按列表顺序执行 ${enabledTasks.length} 项已启用任务？\n已完成的开启新一轮，未完成的接续进度。${publication}`)) return;
-
-    await submitRun({ all: true, sortByStartTime, rerunId: crypto.randomUUID() }, 'all');
+    requestConfirmation({
+      title: `按列表顺序执行 ${enabledTasks.length} 项已启用任务？`,
+      message: `已完成的开启新一轮，未完成的接续进度。${publication}`,
+      onConfirm: () => submitRun({ all: true, sortByStartTime, rerunId: crypto.randomUUID() }, 'all'),
+    });
   }
 
   async function submitRun(selection, runningTask) {
@@ -399,7 +425,7 @@ function TaskPanel() {
                 <button type="button" disabled={running !== null || !enabledTasks.length} onClick={runAll}>运行已启用任务</button>
                 <button type="button" onClick={() => loadTasks()}>重新读取配置</button>
                 <button type="button" className="danger" disabled={running !== null || !tasks.length || Boolean(progress?.pendingPublish)}
-                  onClick={resetTasks}>重置全部任务</button>
+                  onClick={confirmReset}>重置全部任务</button>
               </ActionMenu>
             </div>
           </div>
