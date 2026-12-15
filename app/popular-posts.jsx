@@ -42,6 +42,25 @@ function postScreenshot(id) {
   return `/api/popular?image=${encodeURIComponent(id)}`;
 }
 
+function postDialogContent({ title, text }) {
+  // The archive joins the feed label with the detail text.
+  const prefix = `${title}\n`;
+  if (!text.startsWith(prefix)) return { title, body: text === title ? '' : text };
+
+  const detail = text.slice(prefix.length);
+  const [heading, ...lines] = detail.split(/\r?\n/u);
+  if (heading && (title === heading || title.startsWith(`${heading} `) || title.startsWith(`${heading}…#`))) {
+    const bodyStart = lines.findIndex((line) => line !== heading);
+    if (bodyStart === -1) return { title, body: '' };
+    return { title: heading, body: lines.slice(bodyStart).join('\n') };
+  }
+
+  const excerpt = detail.replace(/(?:\.\.\.|…)\s*展开$/u, '');
+  if (excerpt && excerpt !== detail && title.startsWith(excerpt)) return { title, body: '' };
+
+  return { title, body: detail.startsWith(`${title} `) ? detail.slice(title.length + 1) : detail };
+}
+
 function PopularPostCounts({ post }) {
   return (
     <span className="popular-meta">
@@ -66,6 +85,7 @@ function PopularPost({ post, onOpen }) {
 function PopularPostDialog({ post, onClose }) {
   const dialog = useRef(null);
   const screenshot = postScreenshot(post.id);
+  const { title, body } = postDialogContent(post);
 
   useEffect(() => {
     const element = dialog.current;
@@ -82,7 +102,7 @@ function PopularPostDialog({ post, onClose }) {
     <dialog ref={dialog} className="popular-dialog" aria-labelledby="popular-post-title"
       onCancel={(event) => { event.preventDefault(); close(); }}>
       <div className="editor-heading popular-dialog-heading">
-        <h2 id="popular-post-title">{post.title}</h2>
+        <h2 id="popular-post-title">{title}</h2>
         <button type="button" className="icon-button close" aria-label="关闭" onClick={close}>×</button>
       </div>
       <div className="popular-content">
@@ -91,8 +111,8 @@ function PopularPostDialog({ post, onClose }) {
           <time dateTime={new Date(post.capturedAt).toISOString()}>{capturedTime.format(post.capturedAt)}</time>
         </div>
         <PopularPostCounts post={post} />
-        <p>{post.text}</p>
-        <a href={screenshot} aria-label={`打开「${post.title}」原图`} target="_blank" rel="noreferrer">
+        {body && <p>{body}</p>}
+        <a href={screenshot} aria-label={`打开「${title}」原图`} target="_blank" rel="noreferrer">
           查看原图
         </a>
         <img src={screenshot} alt="帖子详情截图" />
