@@ -60,7 +60,7 @@ test('the comment agent receives actual prose and its output is checked before u
     "import {readFileSync} from 'node:fs';",
     "const args = process.argv.slice(2);",
     "assert.equal(args[0], 'exec');",
-    "assert.equal(args[args.indexOf('--model') + 1], 'gpt-6.1-sol');",
+    "assert.equal(args[args.indexOf('--model') + 1], 'gpt-6.2-sol');",
     "assert.equal(args[args.indexOf('--sandbox') + 1], 'read-only');",
     "const schema = JSON.parse(readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));",
     "const { post, used, context, needsComment, checkPromotion } = JSON.parse(readFileSync(0, 'utf8'));",

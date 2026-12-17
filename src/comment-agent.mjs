@@ -80,7 +80,7 @@ async function askCodex(instructions, input, {
     await writeFile(schemaFile, JSON.stringify(outputSchema));
     const env = await codexEnvironment();
     const run = exec(binary, [
-      'exec', '--model', 'gpt-6.1-sol', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config',
+      'exec', '--model', 'gpt-6.2-sol', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config',
       '--sandbox', 'read-only', '--disable', 'shell_tool',
       '-c', 'approval_policy="never"', '-c', 'web_search="disabled"',
       '--output-schema', schemaFile, instructions,
