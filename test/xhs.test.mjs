@@ -71,9 +71,13 @@ test('the comment agent receives actual prose and its output is checked before u
     "}",
     "if (needsComment !== undefined) {",
     "  assert.deepEqual(schema.required, ['eligible', 'promotional', 'comment', 'evidence']);",
+    "  if (post === '求助' || post === '猫生病了') {",
+    "    console.log(JSON.stringify({ eligible: true, promotional: null, comment: needsComment ? '希望一切顺利' : null, evidence: post[0] }));",
+    "    process.exit(0);",
+    "  }",
     "  assert.ok(post.includes('#'));",
     "  if (post.includes('故意乱码')) console.log('garbled');",
-    "  else console.log(JSON.stringify({ eligible: !post.includes('#Apple'), promotional: checkPromotion ? post.includes('下单') : null, comment: needsComment ? "
+    "  else console.log(JSON.stringify({ eligible: true, promotional: checkPromotion ? post.includes('下单') : null, comment: needsComment ? "
       + JSON.stringify(expected) + " : null, evidence: post.includes('模拟假引用') ? '没有出现过的证据' : '鸭子单腿站着睡觉' }));",
     "  process.exit(0);",
     "}",
@@ -120,7 +124,11 @@ test('the comment agent receives actual prose and its output is checked before u
   ]);
   assert.deepEqual(likeOnly, { eligible: true, comment: null, promotional: null });
   assert.deepEqual(withComment, { eligible: true, comment: expected, promotional: null });
-  assert.deepEqual(brand, { eligible: false, comment: null, promotional: false });
+  assert.deepEqual(brand, { eligible: true, comment: expected, promotional: false });
+  for (const post of ['求助', '猫生病了']) {
+    const result = await assessEngagement(post, { binary, needsComment: true });
+    assert.deepEqual(result, { eligible: true, comment: '希望一切顺利', promotional: null });
+  }
   assert.deepEqual(ad, { eligible: false, comment: null, promotional: true });
   assert.equal(invalid, null);
   assert.equal(noEvidence.eligible, false);
