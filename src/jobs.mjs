@@ -35,6 +35,12 @@ export async function withApp(options, work) {
   }
 }
 
+export async function readPost(app, state, post) {
+  const detail = await app.detail(post);
+  if (detail) state.logExecution('read', post, detail);
+  return detail;
+}
+
 async function examinePost(app, state, post, detail, assessPost, {
   forEngagement = true, needsComment = false, used,
 } = {}) {
@@ -66,7 +72,7 @@ export async function* searchPosts(app, state, source, { pageLimit, minLikes }, 
       visited.add(post.id);
       let detail;
       try {
-        detail = await app.detail(post);
+        detail = await readPost(app, state, post);
       } catch (error) {
         if (!targetStillMoving(error)) throw error;
         continue;
@@ -127,6 +133,7 @@ export async function act(app, state, kind, detail, post, { day, job, message })
       } else {
         await state.commit(action, send);
       }
+      state.logExecution(kind, post, detail, kind === 'comment' ? message : null);
     } finally {
       app.checkpoint = checkpoint;
     }
@@ -141,7 +148,7 @@ export async function likePosts(app, state, targets, day) {
     results.push(result);
     const post = await app.locatePost(target);
     if (!post) continue;
-    const detail = await app.detail(post);
+    const detail = await readPost(app, state, post);
     if (!detail) continue;
     if (!detail.unsupported) {
       result.actionId = detail.id;
@@ -193,7 +200,7 @@ async function runEngagementPost(app, state, day, job, selected, maxPages, asses
 
     if (!detail && !previous) {
       const located = await app.locatePost(post, maxPages);
-      if (located) detail = await app.detail(located);
+      if (located) detail = await readPost(app, state, located);
     }
     const ready = !previous && detail?.id === id && !detail.unsupported;
     if (ready && needsScreening) {
@@ -252,7 +259,7 @@ async function runEngagement(app, state, day, job, task, assessPost) {
         if (task.minLikes && !(post.likes >= task.minLikes)) continue;
         let detail;
         try {
-          detail = await app.detail(post);
+          detail = await readPost(app, state, post);
         } catch (error) {
           if (!targetStillMoving(error)) throw error;
           console.error(`任务 ${job}：帖子入口未稳定，跳过 ${post.id}`);

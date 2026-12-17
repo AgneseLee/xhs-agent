@@ -1293,10 +1293,16 @@ test('comment-first engagement reopens the selected post before liking it', asyn
   const task = { id: 2, type: 'home', actions: ['comment', 'like'], postCount: 1, minLikes: 0, maxPages: 1 };
   const result = await engage(app, state, day, task, async () => ({ eligible: true, comment: '散步的短评' }));
   assert.deepEqual(steps, ['comment', 'locate', 'like']);
+  const entries = state.executionLog();
+  assert.deepEqual(entries.map(entry => entry.kind), ['like', 'read', 'comment', 'read']);
+  assert.equal(entries[2].comment, '散步的短评');
+  assert.equal(entries[0].comment, null);
   assert.equal(result.posts.done, 1);
 });
 
-test('manual search yields only approved posts and returns to the listing before yielding', async () => {
+test('manual search yields only approved posts and returns to the listing before yielding', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
   const source = '鸭子';
   const [ad, unsupported, daily, later] = ['卖鸭粮', '没有可读正文', '带鸭子散步', '带鸭子回家']
     .map((title) => ({ id: title, title, source, likes: 120 }));
@@ -1323,7 +1329,7 @@ test('manual search yields only approved posts and returns to the listing before
     },
   };
   const results = [];
-  for await (const post of searchPosts(app, {}, source, { pageLimit: 2, minLikes: 101 }, async (text) => {
+  for await (const post of searchPosts(app, state, source, { pageLimit: 2, minLikes: 101 }, async (text) => {
     screened.push(text);
     return text === daily.title ? { eligible: true, comment: null } : null;
   })) {

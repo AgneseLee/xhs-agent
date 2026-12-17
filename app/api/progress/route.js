@@ -13,6 +13,10 @@ function openState(options) {
   return new State(directory, options);
 }
 
+function progress(state, config, now) {
+  return json({ ...scheduleStatus(state, config, now), executionLog: state.executionLog() });
+}
+
 export function GET(request) {
   const forbidden = checkLocalRequest(request);
   if (forbidden) return forbidden;
@@ -21,7 +25,7 @@ export function GET(request) {
     const state = openState({ readOnly: true });
     try {
       state.db.exec('BEGIN');
-      return json(scheduleStatus(state, config));
+      return progress(state, config);
     } finally {
       state.close();
     }
@@ -51,12 +55,12 @@ export async function POST(request) {
             return json({ error: '待确认的发布已变更，请重新核实。' }, 409);
           }
           state.resolvePublish('published');
-          return json(scheduleStatus(state, config));
+          return progress(state, config);
         }
         if (pending) return json({ error: '请先核实发布结果，再重置任务。' }, 409);
         const now = new Date();
         state.resetTasks(clock(now).day, now.getTime());
-        return json(scheduleStatus(state, config, now));
+        return progress(state, config, now);
       });
     } finally {
       state.close();

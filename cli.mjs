@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { generateComment } from './src/comment-agent.mjs';
 import { loadConfig } from './src/config.mjs';
-import { act, likePosts, publish, scheduleStatus, searchPosts, tick, withApp } from './src/jobs.mjs';
+import { act, likePosts, publish, readPost, scheduleStatus, searchPosts, tick, withApp } from './src/jobs.mjs';
 import { launcherStatus, scheduleDomain, scheduleLabel, scheduleTarget } from './src/launcher.mjs';
 import { clock, validComment } from './src/rules.mjs';
 import { Busy, State } from './src/state.mjs';
@@ -167,7 +167,7 @@ async function comment(state, id, message) {
   return withApp({ ...device, resume: true }, async (app) => {
     const post = await app.locatePost(target);
     if (!post) throw new Error('帖子已不在可扫描的结果中，请重新 search');
-    const detail = await app.detail(post);
+    const detail = await readPost(app, state, post);
     if (!detail || detail.unsupported) throw new Error('无法核对帖子详情或操作控件');
     const day = clock().day;
     if (!message && !state.action('comment', detail.id)) {

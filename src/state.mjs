@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { clock } from './rules.mjs';
 
 export class Busy extends Error {}
 
@@ -34,6 +35,13 @@ export class State {
         kind TEXT NOT NULL, id TEXT NOT NULL, day TEXT NOT NULL, job TEXT NOT NULL,
         topic TEXT, detail TEXT, status TEXT NOT NULL, PRIMARY KEY (kind, id)
       );
+      CREATE TABLE IF NOT EXISTS execution_log (
+        id INTEGER PRIMARY KEY, time TEXT NOT NULL, kind TEXT NOT NULL,
+        title TEXT NOT NULL, body TEXT NOT NULL, comment TEXT
+      );
+      CREATE TRIGGER IF NOT EXISTS trim_execution_log AFTER INSERT ON execution_log BEGIN
+        DELETE FROM execution_log WHERE id <= NEW.id - 100;
+      END;
       CREATE TABLE IF NOT EXISTS engagement_post (
         day TEXT NOT NULL, job TEXT NOT NULL, id TEXT NOT NULL, card TEXT NOT NULL,
         source TEXT NOT NULL, actions TEXT NOT NULL, message TEXT, done INTEGER NOT NULL DEFAULT 0,
@@ -70,6 +78,19 @@ export class State {
   setting(name, fallback) {
     if (fallback !== undefined) this.db.prepare('INSERT OR IGNORE INTO setting VALUES (?, ?)').run(name, fallback);
     return this.db.prepare('SELECT value FROM setting WHERE name = ?').get(name)?.value;
+  }
+
+  logExecution(kind, post, detail, comment = null) {
+    const title = post.title ?? '';
+    const text = detail.text ?? '';
+    const body = (text.startsWith(title + '\n') ? text.slice(title.length + 1) : text).trim();
+    this.db.prepare('INSERT INTO execution_log (time, kind, title, body, comment) VALUES (?, ?, ?, ?, ?)')
+      .run(clock().time, kind, title, body === title ? '' : body, comment);
+  }
+
+  executionLog() {
+    if (!tableExists(this.db, 'execution_log')) return [];
+    return this.db.prepare('SELECT * FROM execution_log ORDER BY id DESC LIMIT 100').all();
   }
 
   lastReplyCheck() {

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { ActionMenu } from './action-menu.jsx';
 import { ConfirmationDialog } from './confirmation-dialog.jsx';
+import { ExecutionLog } from './execution-log.jsx';
 import { PopularPosts } from './popular-posts.jsx';
 import { TaskForm, taskTypes } from './task-form.jsx';
 import { sortTasksByStartTime } from './task-order.mjs';
@@ -433,6 +434,7 @@ function TaskPanel({ requestConfirmation }) {
                   <option value="config">按配置顺序</option>
                 </select>
               </div>
+              <ExecutionLog entries={progress?.executionLog} />
               <ActionMenu id="list-actions" label="更多列表操作" text="更多" disabled={configBusy}>
                 <button type="button" disabled={running !== null || !enabledTasks.length} onClick={runAll}>运行已启用任务</button>
                 <button type="button" onClick={() => loadTasks()}>重新读取配置</button>

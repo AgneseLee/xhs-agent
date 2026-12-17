@@ -366,3 +366,30 @@ dialog::backdrop { background: #15251d64; }
   .panel-actions { gap: 6px; }
   .editor { padding: 16px; }
 }
+
+.execution-log {
+  margin: 0 0 0 auto;
+  width: min(420px, 100%);
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+.log-content { display: flex; flex-direction: column; height: 100%; }
+.execution-log ol { margin: 0; padding: 0 20px; overflow-y: auto; overscroll-behavior: contain; list-style: none; }
+.execution-log li { border-top: 1px solid var(--line); padding: 16px 0; font-size: 14px; overflow-wrap: anywhere; }
+.execution-log time, .execution-log strong { font: 13px monospace; color: var(--muted); }
+.execution-log .like { color: var(--danger); }
+.execution-log .comment { color: var(--accent); }
+.execution-log p { margin-top: 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.execution-log blockquote { margin: 8px 0 0; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--accent-soft); }
+@media (prefers-reduced-motion: no-preference) {
+  .execution-log[open] { animation: show-log 180ms ease-out; }
+}
+@keyframes show-log { from { transform: translateX(100%); } }
+@media (max-width: 480px) {
+  .execution-log { width: 100%; }
+  .panel > .panel-heading { flex-wrap: wrap; padding-block: 12px; gap: 8px; }
+  .panel-actions { flex-wrap: wrap; }
+}
