@@ -188,13 +188,13 @@ function TaskPanel({ requestConfirmation }) {
   const [saving, setSaving] = useState(false);
   const [pendingToggle, setPendingToggle] = useState(null);
   const [toggleError, setToggleError] = useState(null);
-  const [resetting, setResetting] = useState(false);
+  const [progressAction, setProgressAction] = useState(null);
   const [editor, setEditor] = useState(null);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [running, setRunning] = useState(null);
   const [runNotice, setRunNotice] = useState(null);
-  const pauseProgress = saving || resetting;
+  const pauseProgress = saving || progressAction !== null;
 
   async function loadTasks(signal) {
     setLoading(true);
@@ -244,7 +244,7 @@ function TaskPanel({ requestConfirmation }) {
   const enabledTasks = tasks.filter((task) => task.enabled !== false);
   const progressById = new Map(progress?.tasks.map((task) => [task.id, task]));
   const completed = enabledTasks.filter((task) => taskStatus(progressById.get(task.id), true) === 'done').length;
-  const busy = loading || saving || resetting;
+  const busy = loading || pauseProgress;
   const configBusy = busy || pendingToggle !== null;
 
   function writeSchedule(schedule) {
@@ -318,12 +318,20 @@ function TaskPanel({ requestConfirmation }) {
     requestConfirmation({
       title: '重置今天的所有任务？',
       message: '本轮进度归零，执行历史会保留。\n已过开始时间的任务可手动执行。',
-      onConfirm: resetTasks,
+      onConfirm: () => updateProgress({ action: 'reset' }, '已重置全部任务。'),
     });
   }
 
-  async function resetTasks() {
-    setResetting(true);
+  function confirmPublish({ id, title, day }) {
+    requestConfirmation({
+      title: '确认已发布？',
+      message: `请先核实「${title || day}」已在小红书发布。确认后将解除发布暂停。`,
+      onConfirm: () => updateProgress({ action: 'confirmPublish', id, title }, '已确认发布。'),
+    });
+  }
+
+  async function updateProgress(change, feedbackMessage) {
+    setProgressAction(change.action);
     setError('');
     setFeedback('');
     setRunNotice(null);
@@ -331,15 +339,15 @@ function TaskPanel({ requestConfirmation }) {
       const latest = await request('/api/progress', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ revision: snapshot.revision }),
+        body: JSON.stringify({ revision: snapshot.revision, ...change }),
       });
       setProgress(latest);
       setProgressError('');
-      setFeedback('已重置全部任务。');
+      setFeedback(feedbackMessage);
     } catch (problem) {
       setError(problem.message);
     } finally {
-      setResetting(false);
+      setProgressAction(null);
     }
   }
 
@@ -407,9 +415,13 @@ function TaskPanel({ requestConfirmation }) {
         </div>
         {!editor && error && <p className="notice error" role="alert">{error}</p>}
         {progressError && <p className="notice error" role="alert">进度暂不可用。{progressError}</p>}
-        {progress?.pendingPublish && <p className="notice warning" role="status">
-          发布待确认 · {progress.pendingPublish.title || progress.pendingPublish.day}
-        </p>}
+        {progress?.pendingPublish && <div className="notice warning editor-heading">
+          <span role="status">发布待确认 · {progress.pendingPublish.title || progress.pendingPublish.day}</span>
+          <button type="button" disabled={configBusy || !snapshot || running !== null || !progress.pendingPublish.id}
+            onClick={() => confirmPublish(progress.pendingPublish)}>
+            {progressAction === 'confirmPublish' ? '确认中…' : '确认已发布'}
+          </button>
+        </div>}
         <section className="panel" aria-labelledby="task-list-title">
           <div className="panel-heading">
             <h2 id="task-list-title">任务列表</h2>
@@ -430,8 +442,8 @@ function TaskPanel({ requestConfirmation }) {
             </div>
           </div>
           {feedback && <p className="panel-feedback" role="status">{feedback}</p>}
-          {(running === 'all' || resetting) && <p className="panel-feedback" role="status">
-            {resetting ? '正在重置任务…' : '正在批量执行任务…'}
+          {(running === 'all' || progressAction === 'reset') && <p className="panel-feedback" role="status">
+            {progressAction === 'reset' ? '正在重置任务…' : '正在批量执行任务…'}
           </p>}
           {runNotice && <div className={`panel-feedback run-feedback${runNotice.error ? ' error' : ''}`}>
             <div>

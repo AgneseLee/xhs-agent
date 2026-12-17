@@ -36,13 +36,24 @@ export async function POST(request) {
   const data = await request.json().catch(() => null);
   if (typeof data?.revision !== 'string') return json({ error: '配置版本无效。' }, 400);
 
+  const action = data.action === undefined ? 'reset' : data.action;
+  if (action !== 'reset' && action !== 'confirmPublish') return json({ error: '操作无效。' }, 400);
+
   try {
     const config = loadConfig(configFile, data.revision);
-    if (!config.schedule.length) return json({ error: '任务列表为空。' }, 400);
+    if (action === 'reset' && !config.schedule.length) return json({ error: '任务列表为空。' }, 400);
     const state = openState();
     try {
       return await state.exclusive(() => {
-        if (state.pendingPublish()) return json({ error: '请先核实发布结果，再重置任务。' }, 409);
+        const pending = state.pendingPublish();
+        if (action === 'confirmPublish') {
+          if (!pending || pending.id !== data.id || pending.detail !== data.title) {
+            return json({ error: '待确认的发布已变更，请重新核实。' }, 409);
+          }
+          state.resolvePublish('published');
+          return json(scheduleStatus(state, config));
+        }
+        if (pending) return json({ error: '请先核实发布结果，再重置任务。' }, 409);
         const now = new Date();
         state.resetTasks(clock(now).day, now.getTime());
         return json(scheduleStatus(state, config, now));

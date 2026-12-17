@@ -396,7 +396,7 @@ export function scheduleStatus(state, config, now = new Date()) {
     checkedAt: `${day} ${time}`,
     timeZone: 'Asia/Shanghai',
     checkIntervalSeconds: config.checkIntervalSeconds,
-    pendingPublish: pending ? { day: pending.day, title: pending.detail } : null,
+    pendingPublish: pending ? { id: pending.id, day: pending.day, title: pending.detail } : null,
     tasks,
   };
 }

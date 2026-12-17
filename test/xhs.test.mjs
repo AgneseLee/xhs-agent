@@ -1153,7 +1153,7 @@ test('schedule status reads every task and its progress without advancing it', (
   assert.equal(report.tasks[0].progress.posts.target, 5);
   assert.equal(report.tasks[1].progress.comment.pending, 1);
   assert.equal(report.tasks[2].actionStatus, 'pending');
-  assert.deepEqual(report.pendingPublish, { day, title: '一条草稿' });
+  assert.deepEqual(report.pendingPublish, { id: day, day, title: '一条草稿' });
   assert.equal(check('19:00:00').tasks[1].status, 'expired');
   assert.equal(state.phase(day, 'home'), 'comment');
 });
