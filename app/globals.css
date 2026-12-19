@@ -393,3 +393,52 @@ dialog::backdrop { background: #15251d64; }
   .panel > .panel-heading { flex-wrap: wrap; padding-block: 12px; gap: 8px; }
   .panel-actions { flex-wrap: wrap; }
 }
+
+.popular-heading { flex-wrap: wrap; }
+.report-picker { max-width: 100%; width: 15rem; padding: 8px; border: 1px solid var(--line-control); border-radius: var(--radius); }
+button.back-posts, button.clear-posts { padding: 0; color: var(--accent); border: 0; background: transparent; }
+.analysis-bar {
+  position: sticky;
+  top: 8px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  margin-bottom: 16px;
+  box-shadow: 0 4px 14px #18312708;
+}
+.analysis-bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.analysis-bar .primary { margin-left: auto; }
+.analysis-bar input, .post-choice input { width: 19px; height: 19px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+.post-choice { position: relative; min-width: 0; }
+.post-choice .popular-post { width: 100%; }
+.post-choice input { position: absolute; top: 12px; left: 12px; box-shadow: 0 0 0 3px #fff; border-radius: 3px; }
+.post-choice input:checked + button { outline: 2px solid var(--accent); background: var(--accent-soft); }
+.inspiration { overflow-wrap: anywhere; line-height: 1.7; }
+.inspiration > section { margin-bottom: 28px; }
+.inspiration h2 { margin-bottom: 12px; }
+.inspiration h3 { margin: 0; line-height: 1.45; font-size: 17px; }
+.report-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.insight, .concept { display: flex; flex-direction: column; gap: 12px; padding: 20px; }
+.insight .report-sources { margin-top: auto; }
+.concept strong, .insight h3, .inspiration a, .inspiration summary { color: var(--accent); }
+.concept h3 { font-size: 20px; }
+.concept img { display: block; width: 100%; height: auto; border-radius: var(--radius); }
+.concept details { border-top: 1px solid var(--line); margin-top: auto; padding-top: 12px; }
+.concept details p, .post-copy { white-space: pre-line; }
+.post-copy { background: var(--surface-muted); padding: 12px; border-radius: var(--radius); }
+.cover-actions, .report-sources { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.report-sources button { font-size: 13px; min-height: 28px; padding: 2px 8px; color: var(--accent); }
+.report-topics { padding: 0 22px 0 44px; margin: 0; }
+.report-topics li, .source-notes section { padding: 16px 0; }
+.report-topics li + li, .source-notes section { border-top: 1px solid var(--line); }
+.report-topics p, .source-notes p { margin: 6px 0; }
+.source-notes { padding: 16px 22px; }
+.source-notes h3 { margin-top: 8px; }
+.inspiration summary { font-weight: 600; cursor: pointer; }
+@media (max-width: 850px) {
+  .report-grid { grid-template-columns: 1fr; }
+  .concept img { max-width: 400px; margin: auto; }
+  .analysis-bar { padding: 8px; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+}

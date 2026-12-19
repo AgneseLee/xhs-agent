@@ -1,12 +1,15 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { Inspiration, ReportPicker, useStudio } from './inspiration.jsx';
 
 const capturedTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short',
 });
 
 export function PopularPosts({ request }) {
+  const studio = useStudio(request);
+  const [checked, setChecked] = useState(new Set());
   const [posts, setPosts] = useState(null);
   const [error, setError] = useState('');
   const [selectedPost, setSelectedPost] = useState(null);
@@ -19,20 +22,49 @@ export function PopularPosts({ request }) {
     return () => controller.abort();
   }, [request]);
 
+  function toggle(id) {
+    const next = new Set(checked);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setChecked(next);
+  }
+
+  const all = checked.size === posts?.length;
   return (
     <>
-      <div className="page-heading">
+      <div className="page-heading popular-heading">
         <div>
-          <h1>热门帖子</h1>
-          <p className="muted">点赞超过 1,000 · 评论超过 300</p>
+          {studio.id && <button className="back-posts" onClick={() => studio.setId('')}>← 热门帖子</button>}
+          <h1>{studio.id ? studio.report?.result?.name || '爆款分析' : '热门帖子'}</h1>
+          <p className="muted">{studio.id ? '宠物插画创作报告' : '点赞超过 1,000 · 评论超过 300'}</p>
         </div>
+        <ReportPicker studio={studio} />
       </div>
-      {error && <p className="notice error" role="alert">{error}</p>}
+      {(error || studio.error) && <p className="notice error" role="alert">{error || studio.error}</p>}
       {!error && !posts && <p className="panel popular-empty" role="status">正在读取热门帖子…</p>}
-      {posts?.length === 0 && <p className="panel popular-empty">暂无热门帖子</p>}
-      {posts?.length > 0 && <div className="popular-list">
-        {posts.map((post) => <PopularPost key={post.id} post={post} onOpen={setSelectedPost} />)}
-      </div>}
+      {studio.active && studio.active.id !== studio.id && <button className="notice"
+        onClick={() => studio.setId(studio.active.id)}>查看进行中的任务 →</button>}
+      {studio.id && posts && <Inspiration key={studio.id} studio={studio} posts={posts} onOpen={setSelectedPost} />}
+      {!studio.id && posts?.length === 0 && <p className="panel popular-empty">暂无热门帖子</p>}
+      {!studio.id && posts?.length > 0 && <>
+        <div className="panel analysis-bar">
+          <label><input type="checkbox" checked={all}
+            onChange={() => setChecked(all ? new Set() : new Set(posts.map(post => post.id)))} /> 全选</label>
+          <span className="muted">已选 {checked.size} / {posts.length} 篇</span>
+          {checked.size > 0 && !all && <button className="clear-posts" onClick={() => setChecked(new Set())}>清空</button>}
+          <button className="primary" disabled={!checked.size || studio.busy}
+            onClick={() => studio.start({ posts: [...checked] })}>分析爆款</button>
+        </div>
+        <div className="popular-list">
+          {posts.map(post => (
+            <div className="post-choice" key={post.id}>
+              <input type="checkbox" aria-label={`选择「${post.title}」`} checked={checked.has(post.id)}
+                onChange={() => toggle(post.id)} />
+              <PopularPost post={post} onOpen={setSelectedPost} />
+            </div>
+          ))}
+        </div>
+      </>}
       {selectedPost && <PopularPostDialog post={selectedPost} onClose={() => setSelectedPost(null)} />}
     </>
   );

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { codexEnvironment } from './codex-env.mjs';
 import { validComment } from './rules.mjs';
 
 const exec = promisify(execFile);
@@ -44,29 +45,6 @@ const replyPrompt = [
   '日常交流或分享，接住一个具体细节自然回一句，有梗就接。避免套话和虚构经历。纯笑声、纯表情等无实际信息时返回 {"comment":null,"evidence":null}。',
   '回复一行，含标点和表情少于 20 字。evidence 逐字引用 post 中支撑回复的连续片段，允许很短。',
 ].join('\n');
-
-async function codexEnvironment() {
-  const env = process.env;
-  if (process.platform !== 'darwin' || env.HTTPS_PROXY || env.https_proxy || env.ALL_PROXY || env.all_proxy) {
-    return env;
-  }
-  try {
-    const { stdout } = await exec('/usr/sbin/scutil', ['--proxy'], { timeout: 1_000 });
-    const enabled = /^\s*HTTPSEnable\s*:\s*1\s*$/mu.test(stdout);
-    const host = /^\s*HTTPSProxy\s*:\s*(\S+)\s*$/mu.exec(stdout)?.[1];
-    const port = /^\s*HTTPSPort\s*:\s*(\d+)\s*$/mu.exec(stdout)?.[1];
-    if (enabled && host && port) {
-      const address = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host;
-      const proxy = new URL('http://' + address + ':' + port);
-      if (proxy.hostname && proxy.pathname === '/' && !proxy.username && !proxy.password) {
-        return { ...env, HTTPS_PROXY: proxy.href };
-      }
-    }
-  } catch {
-    return env;
-  }
-  return env;
-}
 
 async function askCodex(instructions, input, {
   binary = process.env.XHS_CODEX_BIN || 'codex',
