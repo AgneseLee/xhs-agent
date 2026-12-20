@@ -18,6 +18,11 @@ export function GET(request) {
   const id = params.get('id');
   const studio = new Studio(directory());
   try {
+    if (params.has('gif')) {
+      const gif = studio.animation(id, params.get('gif'));
+      if (!gif) return json({ error: '找不到动图。' }, 404);
+      return new Response(gif, { headers: { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store' } });
+    }
     if (params.has('cover')) {
       const png = studio.image(id, params.get('cover'), params.get('variant'));
       if (!png) return json({ error: '找不到封面。' }, 404);
@@ -35,12 +40,14 @@ export async function DELETE(request) {
   const data = await request.json().catch(() => null);
   const report = data?.action === 'report' && data.position === undefined;
   const cover = data?.action === undefined && Number.isInteger(data?.position);
-  if (typeof data?.id !== 'string' || (!report && !cover)) {
-    return json({ error: '请选择要删除的报告或封面。' }, 400);
+  const gif = data?.action === 'gif' && Number.isInteger(data.animation);
+  if (typeof data?.id !== 'string' || (!report && !cover && !gif)) {
+    return json({ error: '请选择要删除的报告、封面或动图。' }, 400);
   }
   const studio = new Studio(directory());
   try {
     if (report) studio.deleteReport(data.id);
+    else if (gif) studio.deleteAnimation(data.id, data.animation);
     else studio.deleteCover(data.id, data.position);
     return json({ history: studio.history(), report: studio.report(data.id) });
   } catch (error) {

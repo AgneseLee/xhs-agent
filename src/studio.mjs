@@ -4,6 +4,23 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { enableAutoVacuum } from './storage.mjs';
 
+// Resolve the selected story on the server. A retry still works after refreshing the choices.
+function animationSelection(report, { action, position, variant, batch, choice, retry }) {
+  if (variant !== null && !report.variants[position]?.includes(variant)) throw new Error('变体不存在。');
+  const stories = report.result.covers[position].stories?.[variant ?? 'original'];
+  if (action === 'stories') return { variant, previous: stories?.choices };
+
+  let story;
+  if (retry !== undefined) {
+    story = report.animations.find(item => item.id === retry && item.position === position &&
+      item.version === report.versions[position] && item.variant === variant)?.story;
+  } else if (stories && stories.batch === batch && Number.isInteger(choice)) {
+    story = stories.choices[choice];
+  }
+  if (!story) throw new Error('分镜已更新，请重新选择。');
+  return { variant, story };
+}
+
 export class Studio {
   constructor(directory) {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -23,6 +40,11 @@ export class Studio {
         id INTEGER PRIMARY KEY AUTOINCREMENT, report TEXT NOT NULL, position INTEGER NOT NULL, png BLOB NOT NULL
       );
       CREATE INDEX IF NOT EXISTS variants_by_cover ON variants(report, position);
+      CREATE TABLE IF NOT EXISTS animations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, report TEXT NOT NULL, position INTEGER NOT NULL,
+        version TEXT NOT NULL, variant INTEGER, story TEXT NOT NULL, created INTEGER NOT NULL, gif BLOB NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS animations_by_cover ON animations(report, position);
     `);
     // The worker checkpoints each batch. One model call is limited to six minutes.
     this.db.prepare("UPDATE reports SET token=NULL, error='任务已中断，请重试。' WHERE token IS NOT NULL AND updated < ?")
@@ -51,8 +73,11 @@ export class Studio {
     for (const row of this.db.prepare('SELECT position, id FROM variants WHERE report=? ORDER BY id').all(id)) {
       (variants[row.position] ??= []).push(row.id);
     }
+    const animations = this.db.prepare(`
+      SELECT id, position, version, variant, story, created FROM animations WHERE report=? ORDER BY id DESC
+    `).all(id).map(row => ({ ...row, story: JSON.parse(row.story) }));
     return {
-      id, created, progress, error, active: Boolean(token), ids, variants,
+      id, created, progress, error, active: Boolean(token), ids, variants, animations,
       result: JSON.parse(result), notes: result ? ids.map(post => this.note(post)) : [],
       versions: Object.fromEntries(covers.map(cover => [cover.position, cover.version])),
     };
@@ -78,7 +103,8 @@ export class Studio {
     }
   }
 
-  start({ id, posts, position, version, action = position === undefined ? 'analyze' : 'cover' }) {
+  start({ id, posts, position, version, variant = null, batch, choice, retry,
+    action = position === undefined ? 'analyze' : 'cover' }) {
     return this.transaction(() => {
       if (this.db.prepare('SELECT 1 FROM reports WHERE token IS NOT NULL').get()) {
         throw new Error('已有任务正在运行，请稍后再试。');
@@ -93,20 +119,29 @@ export class Studio {
       const report = this.report(id);
       if (!report) throw new Error('报告不存在。');
       let progress = '正在整理素材';
+      const job = { id, token, position, action };
       if (action === 'analyze') {
         if (report.result) throw new Error('这份分析已完成。');
       } else {
         const cover = report.result?.covers[position];
         if (!cover || !Number.isInteger(position)) throw new Error('封面不存在。');
-        const label = { cover: '正在绘制', titles: '正在生成标题', variants: '正在生成变体', draft: '正在保存到手机草稿箱' };
+        const label = {
+          cover: '正在绘制', titles: '正在生成标题', variants: '正在生成变体', draft: '正在保存到手机草稿箱',
+          stories: '正在设计三个分镜', gif: '正在绘制动图',
+        };
         if (typeof action !== 'string' || !Object.hasOwn(label, action)) throw new Error('未知封面操作。');
         if (action !== 'cover' && !report.versions[position]) throw new Error('请先生成封面。');
-        if (action === 'draft' && version !== report.versions[position]) throw new Error('封面已更新，请重新选择。');
+        if (['draft', 'stories', 'gif'].includes(action) && version !== report.versions[position]) {
+          throw new Error('封面已更新，请重新选择。');
+        }
+        if (action === 'stories' || action === 'gif') {
+          Object.assign(job, animationSelection(report, { action, position, variant, batch, choice, retry }));
+        }
         progress = label[action] + ' · ' + cover.direction;
       }
       this.db.prepare('UPDATE reports SET token=?, updated=?, progress=?, error=NULL WHERE id=?')
         .run(token, now, progress, id);
-      return { id, token, position, action };
+      return job;
     });
   }
 
@@ -122,6 +157,30 @@ export class Studio {
   saveTitles(token, position, titles) {
     this.db.prepare('UPDATE reports SET result=json_set(result, ?, json(?)) WHERE token=?')
       .run(`$.covers[${position}].titles`, JSON.stringify(titles), token);
+  }
+
+  saveStories({ token, position, variant }, choices) {
+    this.db.prepare('UPDATE reports SET result=json_set(result, ?, json(?)) WHERE token=?')
+      .run(`$.covers[${position}].stories.${variant ?? 'original'}`, JSON.stringify({ batch: token, choices }), token);
+  }
+
+  saveAnimation({ token, position, variant, story }, gif) {
+    this.db.prepare(`
+      INSERT INTO animations (report, position, version, variant, story, created, gif)
+      SELECT report, position, version, ?, ?, ?, ? FROM covers
+      WHERE report=(SELECT id FROM reports WHERE token=?) AND position=?
+    `).run(variant, JSON.stringify(story), Date.now(), gif, token, position);
+  }
+
+  animation(id, animation) {
+    return this.db.prepare('SELECT gif FROM animations WHERE report=? AND id=?').get(id, animation)?.gif;
+  }
+
+  deleteAnimation(id, animation) {
+    const deleted = this.db.prepare(`
+      DELETE FROM animations WHERE report=? AND id=? AND report IN (SELECT id FROM reports WHERE token IS NULL)
+    `).run(id, animation);
+    if (!deleted.changes) throw new Error('动图不存在或报告正在生成。');
   }
 
   markDraftSaved(token, position) {
@@ -143,8 +202,9 @@ export class Studio {
       `).run(position, token, png, token);
       this.db.prepare('DELETE FROM variants WHERE report=(SELECT id FROM reports WHERE token=?) AND position=?')
         .run(token, position);
-      this.db.prepare('UPDATE reports SET result=json_remove(result, ?, ?) WHERE token=?')
-        .run(`$.covers[${position}].titles`, `$.covers[${position}].draftSavedAt`, token);
+      const path = `$.covers[${position}]`;
+      this.db.prepare('UPDATE reports SET result=json_remove(result, ?, ?, ?) WHERE token=?')
+        .run(path + '.titles', path + '.draftSavedAt', path + '.stories', token);
     });
   }
 
@@ -161,6 +221,7 @@ export class Studio {
       const row = this.db.prepare('SELECT token FROM reports WHERE id=?').get(id);
       if (!row) throw new Error('报告不存在。');
       if (row.token) throw new Error('报告正在生成，请稍后再试。');
+      this.db.prepare('DELETE FROM animations WHERE report=?').run(id);
       this.db.prepare('DELETE FROM variants WHERE report=?').run(id);
       this.db.prepare('DELETE FROM covers WHERE report=?').run(id);
       this.db.prepare('DELETE FROM reports WHERE id=?').run(id);
@@ -178,6 +239,7 @@ export class Studio {
         .run(`$.covers[${position}]`, id);
       this.db.prepare('DELETE FROM covers WHERE report=? AND position=?').run(id, position);
       this.db.prepare('DELETE FROM variants WHERE report=? AND position=?').run(id, position);
+      this.db.prepare('DELETE FROM animations WHERE report=? AND position=?').run(id, position);
     });
   }
 }

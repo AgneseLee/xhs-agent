@@ -1,9 +1,11 @@
 import { State } from './state.mjs';
 import { Studio } from './studio.mjs';
 import { analyzeBatch, synthesize, generateCover, generateTitles } from './inspiration.mjs';
+import { assembleGif, drawFrames, suggestStories } from './animation.mjs';
 
 const [directory, payload] = process.argv.slice(2);
-const { id, token, position, action } = JSON.parse(payload);
+const job = JSON.parse(payload);
+const { id, token, position, action } = job;
 const studio = new Studio(directory);
 
 async function analyze(ids) {
@@ -59,7 +61,17 @@ async function run() {
     studio.saveCover(token, position, await generateCover(cover));
     return;
   }
-  const original = studio.image(id, position);
+  const original = studio.image(id, position, job.variant);
+  if (action === 'stories') {
+    studio.saveStories(job, await suggestStories(original, job.previous));
+    return;
+  }
+  if (action === 'gif') {
+    const sheet = await drawFrames(original, job.story);
+    studio.checkpoint(token, '正在合成 GIF · ' + job.story.title);
+    studio.saveAnimation(job, await assembleGif(original, sheet));
+    return;
+  }
   if (action === 'titles') {
     studio.saveTitles(token, position, await generateTitles(original));
     return;

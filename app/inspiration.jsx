@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActionMenu } from './action-menu.jsx';
 import { ConfirmationDialog } from './confirmation-dialog.jsx';
 import { DraftDialog } from './draft-dialog.jsx';
+import { CoverAnimation } from './cover-animation.jsx';
 
 export function useStudio(request) {
   const [history, setHistory] = useState([]);
@@ -59,6 +60,7 @@ export function useStudio(request) {
     start: job => submit(job, 'POST'),
     deleteReport: () => submit({ id, action: 'report' }, 'DELETE'),
     deleteCover: position => submit({ id, position }, 'DELETE'),
+    deleteAnimation: animation => submit({ id, action: 'gif', animation }, 'DELETE'),
     async saveDraft(draft) {
       const data = await request('/api/draft', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft),
@@ -148,7 +150,7 @@ function CoverHeader({ studio, position }) {
     <button type="button" className="icon-button close" title="删除封面" aria-label={`删除封面「${title}」`}
       disabled={studio.busy} onClick={() => setConfirm(true)}>×</button>
     {confirm && <ConfirmationDialog title="删除这张封面？"
-      message={`将永久删除「${title}」的原图、文案、候选标题和所有变体。不会自动补图。`}
+      message={`将永久删除「${title}」的原图、文案、候选标题、所有变体和动图历史。不会自动补图。`}
       onClose={() => setConfirm(false)} onConfirm={() => studio.deleteCover(position)} />}
   </div>;
 }
@@ -159,6 +161,7 @@ function CoverImages({ studio, position }) {
   const { title, titles, draftSavedAt } = result.covers[position];
   const [confirm, setConfirm] = useState(false);
   const [drafting, setDrafting] = useState(false);
+  const [animation, setAnimation] = useState(null);
   const generate = action => start({ id, position, action });
   if (!versions[position]) {
     return active ? <p className="muted">等待封面生成…</p> :
@@ -167,14 +170,30 @@ function CoverImages({ studio, position }) {
 
   const images = variants[position] || [];
   const url = `/api/studio?id=${id}&cover=${position}&v=${versions[position]}`;
+  const stories = result.covers[position].stories;
+  // Redrawing removes the old variants. Keep their GIFs in the original's history.
+  function historyFor(variant) {
+    return report.animations.filter(item => item.position === position &&
+      (item.version === versions[position] ? item.variant === variant : variant === null));
+  }
+  function animationButton(variant, src, name) {
+    const count = historyFor(variant).length;
+    const hasStories = stories?.[variant ?? 'original'];
+    const suggest = !count && !hasStories;
+    return <button disabled={busy && suggest} aria-label={`${name} · 生成动图，已有 ${count} 张`} onClick={() => {
+      setAnimation({ variant, url: src });
+      if (suggest) start({ id, position, variant, version: versions[position], action: 'stories' });
+    }}>{count ? `动图 · ${count}` : '生成动图'}</button>;
+  }
   return <>
     <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={title} /></a>
     <div className="cover-actions">
       <button disabled={busy} onClick={() => generate('titles')}>生成 5 个标题</button>
       <button disabled={busy} onClick={() => generate('variants')}>生成 3 张变体</button>
+      {animationButton(null, url, title)}
     </div>
     <div className="cover-actions">
-      <button disabled={busy} onClick={() => titles || images.length ? setConfirm(true) : generate('cover')}>
+      <button disabled={busy} onClick={() => titles || images.length || stories ? setConfirm(true) : generate('cover')}>
         重新生成
       </button>
       <a href={url} download={title + '.png'}>下载 PNG</a>
@@ -183,8 +202,10 @@ function CoverImages({ studio, position }) {
     {draftSavedAt && <small role="status">已存草稿 · {new Date(draftSavedAt).toLocaleString('zh-CN')}</small>}
     {drafting && <DraftDialog report={report} position={position} url={url}
       onSave={studio.saveDraft} onClose={() => setDrafting(false)} />}
+    {animation && <CoverAnimation studio={studio} position={position} {...animation}
+      history={historyFor(animation.variant)} onClose={() => setAnimation(null)} />}
     {confirm && <ConfirmationDialog title="重新生成封面？"
-      message="新封面生成成功后，这张封面的候选标题和所有变体将被清空。"
+      message="重画成功后将清空候选标题、分镜选项和变体。已生成的 GIF 保留在原图的动图历史中。"
       onClose={() => setConfirm(false)} onConfirm={() => generate('cover')} />}
     {titles && <TitleChoices titles={titles} />}
     {images.length > 0 && <div className="cover-variants">
@@ -194,6 +215,7 @@ function CoverImages({ studio, position }) {
         return <div key={variant}>
           <a href={src} target="_blank" rel="noreferrer"><img src={src} loading="lazy" alt={name} /></a>
           <a href={src} download={name + '.png'} aria-label={'下载' + name}>下载</a>
+          {animationButton(variant, src, name)}
         </div>;
       })}
     </div>}

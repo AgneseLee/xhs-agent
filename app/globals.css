@@ -507,6 +507,22 @@ button.back-posts, button.clear-posts { padding: 0; color: var(--accent); border
 .cover-actions button { padding-inline: 10px; font-size: 14px; }
 .cover-variants { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; text-align: center; font-size: 13px; }
 .cover-variants img { aspect-ratio: 1; border: 1px solid var(--line); }
+.cover-variants button { display: block; margin: 4px auto; padding: 2px 6px; min-height: 28px; }
+.animation-dialog { overscroll-behavior: contain; }
+.gif-source, .gif-entry { display: grid; grid-template-columns: 22% 1fr; align-items: center; gap: 16px; }
+.gif-entry { grid-template-columns: 32% 1fr; border-top: 1px solid var(--line); padding-top: 12px; }
+.gif-entry .cover-actions { margin-top: 8px; font-size: 14px; }
+.story-choice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px;
+  margin-top: 8px;
+  cursor: pointer;
+}
+.story-choice:has(:checked) { background: var(--accent-soft); border-color: var(--accent); }
 .title-choices > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 4px; }
 .report-sources button, .title-choices button { font-size: 13px; min-height: 28px; padding: 2px 8px; color: var(--accent); }
 .source-notes section { padding: 16px 0; border-top: 1px solid var(--line); }

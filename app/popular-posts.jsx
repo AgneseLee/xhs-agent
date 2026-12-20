@@ -65,7 +65,7 @@ export function PopularPosts({ request }) {
           {studio.report && <button className="danger" disabled={studio.report.active}
             onClick={() => setConfirmation({
               title: '删除这份报告？',
-              message: '将永久删除报告、封面和所有变体。保留热门帖子和已保存的手机草稿。',
+              message: '将永久删除报告、封面、所有变体和动图历史。保留热门帖子和已保存的手机草稿。',
               onConfirm: studio.deleteReport,
             })}>删除报告</button>}
           <ReportPicker studio={studio} />

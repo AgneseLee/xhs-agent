@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DELETE as deletePost } from '../app/api/popular/route.js';
-import { synthesize } from '../src/inspiration.mjs';
+import { generateCover, synthesize } from '../src/inspiration.mjs';
 import { State } from '../src/state.mjs';
 import { Studio } from '../src/studio.mjs';
 import { DELETE } from '../app/api/studio/route.js';
@@ -261,11 +261,39 @@ console.log(JSON.stringify({ insights: [], covers }));
   assert.match(covers[0].prompt, /金眼黑猫/);
   assert.match(covers[1].prompt, /兔唇/);
   assert.match(covers[2].prompt, /扁嘴.*灰色小鸭/s);
+  assert.match(covers[2].prompt, /椭圆.*高光.*睫毛.*场景.*可画可省/);
   assert.match(covers[3].prompt, /犬眼/);
   assert.match(covers[4].prompt, /绿眼白猫/);
   for (const cover of covers) {
     assert.ok(cover.prompt.includes(cover.direction));
     assert.ok(cover.prompt.includes(`主角：${cover.animal}`));
-    assert.doesNotMatch(cover.prompt, /深棕点眼|奶油黄的软团子/);
+    assert.doesNotMatch(cover.prompt, /深棕点眼|奶油黄的软团子|小豆眼/);
   }
+});
+
+test('duck covers use the approved sample first, while variants use only the original', async t => {
+  const { directory } = openStudio(t);
+  const binary = join(directory, 'fake-codex.mjs');
+  writeFileSync(binary, `#!${process.execPath}
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+const images = process.argv.filter((_, i, args) => args[i - 1] === '--image');
+const prompt = readFileSync(0, 'utf8');
+const variant = prompt.includes('改变姿势');
+assert.deepEqual(images.map(file => basename(file)), variant ? ['cover.png'] : ['duck-strawberry.png', 'duck.png']);
+assert.equal(prompt.includes('以图一为主'), !variant);
+assert.doesNotMatch(prompt, /小豆眼/);
+for (const file of images) assert.ok(readFileSync(file).length);
+const thread_id = crypto.randomUUID();
+const folder = join(process.env.CODEX_HOME, 'generated_images', thread_id);
+mkdirSync(folder, { recursive: true });
+copyFileSync(images[0], join(folder, 'output.png'));
+console.log(JSON.stringify({ type: 'thread.started', thread_id }));
+`, { mode: 0o700 });
+  const previous = process.env;
+  process.env = { ...previous, CODEX_HOME: directory, XHS_CODEX_BIN: binary };
+  t.after(() => { process.env = previous; });
+  const png = await generateCover({ animal: '小鸭', prompt: '画面中的动物只允许小豆眼\n主角：小鸭\n雨天散步' });
+  await generateCover({ animal: '小鸭', prompt: '改变姿势' }, png);
 });
