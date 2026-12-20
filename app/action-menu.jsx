@@ -2,7 +2,7 @@
 
 import { useRef } from 'react';
 
-export function ActionMenu({ id, label, text, disabled, children }) {
+export function ActionMenu({ id, label, icon, text, disabled, children }) {
   const trigger = useRef(null);
 
   function positionMenu(event) {
@@ -22,7 +22,7 @@ export function ActionMenu({ id, label, text, disabled, children }) {
     <>
       <button ref={trigger} type="button" className={text ? 'menu-trigger toolbar-menu' : 'menu-trigger icon-button'}
         aria-label={label} popoverTarget={id} disabled={disabled}>
-        <span className="ellipsis" aria-hidden="true">···</span>
+        {icon ?? <span className="ellipsis" aria-hidden="true">···</span>}
         {text && <span>{text}</span>}
       </button>
       <div className="action-menu" id={id} popover="auto" aria-label={label} role="group" onToggle={positionMenu}

@@ -18,6 +18,10 @@ export class Studio {
         report TEXT, position INTEGER, version TEXT, png BLOB,
         PRIMARY KEY(report, position)
       );
+      CREATE TABLE IF NOT EXISTS variants (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, report TEXT NOT NULL, position INTEGER NOT NULL, png BLOB NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS variants_by_cover ON variants(report, position);
     `);
     // The worker checkpoints each batch. One model call is limited to six minutes.
     this.db.prepare("UPDATE reports SET token=NULL, error='任务已中断，请重试。' WHERE token IS NOT NULL AND updated < ?")
@@ -42,16 +46,39 @@ export class Studio {
     const { posts, token, result, created, progress, error } = row;
     const ids = JSON.parse(posts);
     const covers = this.db.prepare('SELECT position, version FROM covers WHERE report=?').all(id);
+    const variants = {};
+    for (const row of this.db.prepare('SELECT position, id FROM variants WHERE report=? ORDER BY id').all(id)) {
+      (variants[row.position] ??= []).push(row.id);
+    }
     return {
-      id, created, progress, error, active: Boolean(token), ids,
+      id, created, progress, error, active: Boolean(token), ids, variants,
       result: JSON.parse(result), notes: result ? ids.map(post => this.note(post)) : [],
       versions: Object.fromEntries(covers.map(cover => [cover.position, cover.version])),
     };
   }
 
-  start({ id, posts, position }) {
+  image(id, position, variant = null) {
+    if (variant !== null) {
+      return this.db.prepare('SELECT png FROM variants WHERE report=? AND position=? AND id=?')
+        .get(id, position, variant)?.png;
+    }
+    return this.db.prepare('SELECT png FROM covers WHERE report=? AND position=?').get(id, position)?.png;
+  }
+
+  transaction(work) {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const result = work();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  start({ id, posts, position, version, action = position === undefined ? 'analyze' : 'cover' }) {
+    return this.transaction(() => {
       if (this.db.prepare('SELECT 1 FROM reports WHERE token IS NOT NULL').get()) {
         throw new Error('已有任务正在运行，请稍后再试。');
       }
@@ -65,25 +92,25 @@ export class Studio {
       const report = this.report(id);
       if (!report) throw new Error('报告不存在。');
       let progress = '正在整理素材';
-      if (position !== undefined) {
+      if (action === 'analyze') {
+        if (report.result) throw new Error('这份分析已完成。');
+      } else {
         const cover = report.result?.covers[position];
         if (!cover || !Number.isInteger(position)) throw new Error('封面不存在。');
-        progress = '正在绘制 · ' + cover.direction;
-      } else if (report.result) {
-        throw new Error('这份分析已完成。');
+        const label = { cover: '正在绘制', titles: '正在生成标题', variants: '正在生成变体', draft: '正在保存到手机草稿箱' };
+        if (typeof action !== 'string' || !Object.hasOwn(label, action)) throw new Error('未知封面操作。');
+        if (action !== 'cover' && !report.versions[position]) throw new Error('请先生成封面。');
+        if (action === 'draft' && version !== report.versions[position]) throw new Error('封面已更新，请重新选择。');
+        progress = label[action] + ' · ' + cover.direction;
       }
       this.db.prepare('UPDATE reports SET token=?, updated=?, progress=?, error=NULL WHERE id=?')
         .run(token, now, progress, id);
-      this.db.exec('COMMIT');
-      return { id, token, position };
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+      return { id, token, position, action };
+    });
   }
 
-  fail(token, message) {
-    this.db.prepare('UPDATE reports SET token=NULL, error=? WHERE token=?').run(message, token);
+  finish(token, error = null) {
+    this.db.prepare('UPDATE reports SET token=NULL, error=? WHERE token=?').run(error, token);
   }
 
   checkpoint(token, progress) {
@@ -91,18 +118,46 @@ export class Studio {
     if (!update.run(Date.now(), progress, token).changes) throw new Error('任务已过期。');
   }
 
+  saveTitles(token, position, titles) {
+    this.db.prepare('UPDATE reports SET result=json_set(result, ?, json(?)) WHERE token=?')
+      .run(`$.covers[${position}].titles`, JSON.stringify(titles), token);
+  }
+
+  markDraftSaved(token, position) {
+    const update = this.db.prepare('UPDATE reports SET result=json_set(result, ?, ?) WHERE token=?')
+      .run(`$.covers[${position}].draftSavedAt`, Date.now(), token);
+    if (!update.changes) throw new Error('手机草稿已保存，报告标记未更新。');
+  }
+
+  saveVariant(token, position, png) {
+    this.db.prepare('INSERT INTO variants (report, position, png) SELECT id, ?, ? FROM reports WHERE token=?')
+      .run(position, png, token);
+  }
+
   saveCover(token, position, png) {
-    this.db.exec('BEGIN IMMEDIATE');
-    try {
+    this.transaction(() => {
       this.db.prepare(`
         INSERT OR REPLACE INTO covers (report, position, version, png)
         SELECT id, ?, ?, ? FROM reports WHERE token=?
       `).run(position, token, png, token);
-      this.db.prepare('UPDATE reports SET token=NULL WHERE token=?').run(token);
-      this.db.exec('COMMIT');
-    } catch (error) {
-      this.db.exec('ROLLBACK');
-      throw error;
-    }
+      this.db.prepare('DELETE FROM variants WHERE report=(SELECT id FROM reports WHERE token=?) AND position=?')
+        .run(token, position);
+      this.db.prepare('UPDATE reports SET result=json_remove(result, ?, ?) WHERE token=?')
+        .run(`$.covers[${position}].titles`, `$.covers[${position}].draftSavedAt`, token);
+    });
+  }
+
+  deleteCover(id, position) {
+    this.transaction(() => {
+      const report = this.report(id);
+      if (report?.active) throw new Error('报告正在生成，请稍后再试。');
+      if (!Number.isInteger(position) || !report?.result?.covers[position]) throw new Error('封面不存在。');
+
+      // Keep the positions used by the remaining images and their variants.
+      this.db.prepare('UPDATE reports SET result=json_set(result, ?, NULL) WHERE id=?')
+        .run(`$.covers[${position}]`, id);
+      this.db.prepare('DELETE FROM covers WHERE report=? AND position=?').run(id, position);
+      this.db.prepare('DELETE FROM variants WHERE report=? AND position=?').run(id, position);
+    });
   }
 }

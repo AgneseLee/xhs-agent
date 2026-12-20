@@ -19,11 +19,29 @@ export function GET(request) {
   const studio = new Studio(directory());
   try {
     if (params.has('cover')) {
-      const row = studio.db.prepare('SELECT png FROM covers WHERE report=? AND position=?').get(id, params.get('cover'));
-      if (!row) return json({ error: '找不到封面。' }, 404);
-      return new Response(row.png, { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' } });
+      const png = studio.image(id, params.get('cover'), params.get('variant'));
+      if (!png) return json({ error: '找不到封面。' }, 404);
+      return new Response(png, { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store' } });
     }
     return json({ history: studio.history(), report: id ? studio.report(id) : null });
+  } finally {
+    studio.db.close();
+  }
+}
+
+export async function DELETE(request) {
+  const forbidden = checkLocalRequest(request);
+  if (forbidden) return forbidden;
+  const data = await request.json().catch(() => null);
+  if (typeof data?.id !== 'string' || !Number.isInteger(data.position)) {
+    return json({ error: '请选择要删除的封面。' }, 400);
+  }
+  const studio = new Studio(directory());
+  try {
+    studio.deleteCover(data.id, data.position);
+    return json({ history: studio.history(), report: studio.report(data.id) });
+  } catch (error) {
+    return json({ error: error.message }, 409);
   } finally {
     studio.db.close();
   }
@@ -33,6 +51,7 @@ export async function POST(request) {
   const forbidden = checkLocalRequest(request);
   if (forbidden) return forbidden;
   const data = await request.json().catch(() => null);
+  if (data?.action === 'draft') return json({ error: '请使用存草稿入口。' }, 400);
   const folder = directory();
   if (Array.isArray(data?.posts)) {
     const archive = new State(folder, { readOnly: true });
@@ -63,7 +82,7 @@ export async function POST(request) {
       });
       child.unref();
     } catch {
-      studio.fail(job.token, '后台任务启动失败，请重试。');
+      studio.finish(job.token, '后台任务启动失败，请重试。');
     }
     return json({ history: studio.history(), report: studio.report(job.id) }, 202);
   } catch (error) {

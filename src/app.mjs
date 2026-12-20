@@ -741,7 +741,7 @@ export class App {
     throw new Error('无法返回帖子列表');
   }
 
-  async oldestDraft(now) {
+  async draftBox() {
     let screen = await this.home();
     await this.press(screen, screen.one(isTab('我'), '个人主页'));
     screen = await this.snapshot();
@@ -764,6 +764,23 @@ export class App {
     if (!count) return null;
     await this.press(screen, entry);
     await this.run('wait', 'label="本地草稿"', '8000');
+    return count;
+  }
+
+  async verifyNewDraft(title, previousCount) {
+    const count = await this.draftBox();
+    if (count !== previousCount + 1) return false;
+    // A newly saved draft shows 刚刚 instead of a sortable timestamp.
+    const screen = await this.snapshot();
+    const list = screen.one(node => node.kind === 'list' && node.hittable, '本地草稿列表');
+    return screen.children(list).some(row => row.kind === 'group' && row.hittable
+      && screen.descendants(row).some(node => isText(node) && label(node) === title));
+  }
+
+  async oldestDraft(now) {
+    const count = await this.draftBox();
+    if (!count) return null;
+    let screen;
     const found = new Map();
     for (let i = 0; i < 100; i++) {
       screen = await this.snapshot();

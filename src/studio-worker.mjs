@@ -1,9 +1,9 @@
 import { State } from './state.mjs';
 import { Studio } from './studio.mjs';
-import { analyzeBatch, synthesize, generateCover } from './inspiration.mjs';
+import { analyzeBatch, synthesize, generateCover, generateTitles } from './inspiration.mjs';
 
 const [directory, payload] = process.argv.slice(2);
-const { id, token, position } = JSON.parse(payload);
+const { id, token, position, action } = JSON.parse(payload);
 const studio = new Studio(directory);
 
 async function analyze(ids) {
@@ -29,19 +29,51 @@ async function analyze(ids) {
   }
   studio.checkpoint(token, `已拆解 ${ids.length} 篇 · 正在融合选题与封面`);
   const result = await synthesize(input);
-  studio.db.prepare('UPDATE reports SET result=?, token=NULL WHERE token=?').run(JSON.stringify(result), token);
+  studio.db.prepare('UPDATE reports SET result=? WHERE token=?').run(JSON.stringify(result), token);
+  return result;
+}
+
+async function drawBatch(label, items, draw) {
+  const errors = [];
+  for (const [index, item] of items.entries()) {
+    studio.checkpoint(token, `${label} · ${index + 1}/${items.length}`);
+    try {
+      await draw(item, index);
+    } catch (error) {
+      errors.push(`第 ${index + 1} 张：${error.message}`);
+    }
+  }
+  if (errors.length) throw new Error(errors.join(' '));
+}
+
+async function run() {
+  if (action === 'analyze') {
+    const result = await analyze(studio.report(id).ids);
+    return drawBatch('正在绘制封面', result.covers, async (cover, index) => {
+      studio.saveCover(token, index, await generateCover(cover.prompt, directory));
+    });
+  }
+  if (action === 'cover') {
+    const cover = studio.report(id).result.covers[position];
+    studio.saveCover(token, position, await generateCover(cover.prompt, directory));
+    return;
+  }
+  const original = studio.image(id, position);
+  if (action === 'titles') {
+    studio.saveTitles(token, position, await generateTitles(original));
+    return;
+  }
+  const changes = ['改变面部表情和情绪', '改变肢体动作和姿势', '改变镜头视角和构图'];
+  return drawBatch('正在生成变体', changes, async change => {
+    studio.saveVariant(token, position, await generateCover(change, directory, original));
+  });
 }
 
 try {
-  const report = studio.report(id);
-  if (position === undefined) {
-    await analyze(report.ids);
-  } else {
-    const png = await generateCover(report.result.covers[position].prompt, directory);
-    studio.saveCover(token, position, png);
-  }
+  await run();
+  studio.finish(token);
 } catch (error) {
-  studio.fail(token, error.message);
+  studio.finish(token, error.message);
 } finally {
   studio.db.close();
 }

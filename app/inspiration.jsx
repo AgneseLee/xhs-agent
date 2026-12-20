@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react';
+import { ActionMenu } from './action-menu.jsx';
+import { ConfirmationDialog } from './confirmation-dialog.jsx';
+import { DraftDialog } from './draft-dialog.jsx';
 
 export function useStudio(request) {
   const [history, setHistory] = useState([]);
@@ -33,12 +36,12 @@ export function useStudio(request) {
     };
   }, [request, id, sending]);
 
-  async function start(job) {
+  async function submit(job, method) {
     setSending(true);
     setError('');
     try {
       const data = await request('/api/studio', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(job),
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(job),
       });
       setHistory(data.history);
       setReport(data.report);
@@ -51,28 +54,155 @@ export function useStudio(request) {
     }
   }
 
-  return { history, id, setId, report: report?.id === id ? report : null, start, error, active, busy: sending || Boolean(active) };
+  return {
+    history, id, setId, report: report?.id === id ? report : null, error, active, busy: sending || Boolean(active),
+    start: job => submit(job, 'POST'),
+    deleteCover: position => submit({ id, position }, 'DELETE'),
+    async saveDraft(draft) {
+      const data = await request('/api/draft', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draft),
+      });
+      setReport(data.report);
+    },
+  };
+}
+
+const reportTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short',
+});
+
+function navigateReports(event) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const menu = event.currentTarget.querySelector('[popover]');
+  const items = [...menu.querySelectorAll('button')];
+  const index = items.indexOf(event.target);
+  if (!menu.matches(':popover-open')) menu.showPopover({ source: event.target });
+  const current = menu.querySelector('[aria-current="true"]');
+  if (event.key === 'Home') items[0].focus();
+  else if (event.key === 'End') items.at(-1).focus();
+  else if (index < 0 && current) current.focus();
+  else if (event.key === 'ArrowDown') items[(index + 1) % items.length].focus();
+  else items.at(index <= 0 ? -1 : index - 1).focus();
 }
 
 export function ReportPicker({ studio }) {
-  if (!studio.history.length) return null;
+  const { history, id, setId } = studio;
+  if (!history.length) return null;
+  const icon = <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M3 11a9 9 0 1 1 2.5 7.3M3 5v6h6M12 7v5l3 2" />
+  </svg>;
   return (
-    <select className="report-picker" aria-label="历史报告" value={studio.id}
-      onChange={event => studio.setId(event.target.value)}>
-      <option value="">历史报告（{studio.history.length}）</option>
-      {studio.history.map(({ id, name, active, error, count, created }) => (
-        <option key={id} value={id}>
-          {active ? '进行中 · ' : ''}{name || (error ? '分析中断' : '图文分析')} · {count} 篇 · {new Date(created).toLocaleString('zh-CN')}
-        </option>
-      ))}
-    </select>
+    <div className="report-picker" onKeyDown={navigateReports}>
+      <ActionMenu id="report-history" label="历史报告" icon={icon}
+        text={<>历史报告 <b>{history.length}</b></>}>
+        {history.map(entry => (
+          <button key={entry.id} type="button" aria-current={entry.id === id} onClick={() => setId(entry.id)}>
+            <span className="report-info">
+              <strong>{entry.name || '图文分析'}</strong>
+              <small>{entry.count} 篇素材 · <time title={new Date(entry.created).toLocaleString('zh-CN')}>
+                {reportTime.format(entry.created)}
+              </time></small>
+            </span>
+            {entry.active && <span className="report-status">进行中</span>}
+            {entry.error && <span className="report-status error">{entry.name ? '有异常' : '分析中断'}</span>}
+            {entry.id === id && <span className="report-check" aria-hidden="true" />}
+          </button>
+        ))}
+        {id && <button type="button" className="report-return" onClick={() => setId('')}>← 返回热门帖子</button>}
+      </ActionMenu>
+    </div>
   );
+}
+
+function TitleChoices({ titles }) {
+  const [copied, setCopied] = useState('');
+
+  async function copy(title) {
+    try {
+      await navigator.clipboard.writeText(title);
+      setCopied(title);
+    } catch {
+      setCopied(null);
+    }
+  }
+
+  return <div className="title-choices">
+    {titles.map(title => (
+      <div key={title}>
+        <span>{title}</span>
+        <button onClick={() => copy(title)}>{copied === title ? '已复制' : '复制'}</button>
+      </div>
+    ))}
+    {copied === null && <small role="alert">复制失败，请手动选择标题复制。</small>}
+  </div>;
+}
+
+function CoverHeader({ studio, position }) {
+  const [confirm, setConfirm] = useState(false);
+  const { direction, title } = studio.report.result.covers[position];
+  return <div className="cover-heading">
+    <strong>{direction}</strong>
+    <button type="button" className="icon-button close" title="删除封面" aria-label={`删除封面「${title}」`}
+      disabled={studio.busy} onClick={() => setConfirm(true)}>×</button>
+    {confirm && <ConfirmationDialog title="删除这张封面？"
+      message={`将永久删除「${title}」的原图、文案、候选标题和所有变体。保留对应选题，不会自动补图。`}
+      onClose={() => setConfirm(false)} onConfirm={() => studio.deleteCover(position)} />}
+  </div>;
+}
+
+function CoverImages({ studio, position }) {
+  const { report, busy, start } = studio;
+  const { id, versions, variants, result, active } = report;
+  const { title, titles, draftSavedAt } = result.covers[position];
+  const [confirm, setConfirm] = useState(false);
+  const [drafting, setDrafting] = useState(false);
+  const generate = action => start({ id, position, action });
+  if (!versions[position]) {
+    return active ? <p className="muted">等待封面生成…</p> :
+      <button disabled={busy} onClick={() => generate('cover')}>生成封面</button>;
+  }
+
+  const images = variants[position] || [];
+  const url = `/api/studio?id=${id}&cover=${position}&v=${versions[position]}`;
+  return <>
+    <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={title} /></a>
+    <div className="cover-actions">
+      <button disabled={busy} onClick={() => generate('titles')}>生成 5 个标题</button>
+      <button disabled={busy} onClick={() => generate('variants')}>生成 3 张变体</button>
+    </div>
+    <div className="cover-actions">
+      <button disabled={busy} onClick={() => titles || images.length ? setConfirm(true) : generate('cover')}>
+        重新生成
+      </button>
+      <a href={url} download={title + '.png'}>下载 PNG</a>
+      <button disabled={busy} onClick={() => setDrafting(true)}>存草稿</button>
+    </div>
+    {draftSavedAt && <small role="status">已存草稿 · {new Date(draftSavedAt).toLocaleString('zh-CN')}</small>}
+    {drafting && <DraftDialog report={report} position={position} url={url}
+      onSave={studio.saveDraft} onClose={() => setDrafting(false)} />}
+    {confirm && <ConfirmationDialog title="重新生成封面？"
+      message="新封面生成成功后，这张封面的候选标题和所有变体将被清空。"
+      onClose={() => setConfirm(false)} onConfirm={() => generate('cover')} />}
+    {titles && <TitleChoices titles={titles} />}
+    {images.length > 0 && <div className="cover-variants">
+      {images.map((variant, index) => {
+        const src = url + '&variant=' + variant;
+        const name = `${title}-变体${index + 1}`;
+        return <div key={variant}>
+          <a href={src} target="_blank" rel="noreferrer"><img src={src} loading="lazy" alt={name} /></a>
+          <a href={src} download={name + '.png'} aria-label={'下载' + name}>下载</a>
+        </div>;
+      })}
+    </div>}
+  </>;
 }
 
 export function Inspiration({ studio, posts, onOpen }) {
   const { report, start, busy } = studio;
   if (!report) return <p role="status">正在读取报告…</p>;
-  const { id, ids, result, active, progress, error, notes, versions } = report;
+  const { id, ids, result, active, progress, error, notes } = report;
   const byId = new Map(posts.map(post => [post.id, post]));
   const sources = ids.map(key => byId.get(key));
 
@@ -105,40 +235,31 @@ export function Inspiration({ studio, posts, onOpen }) {
             ))}
           </div>
         </section>
-        <section>
+        {result.covers.some(Boolean) && <section>
           <h2>原创宠物封面</h2>
           <div className="report-grid">
-            {result.covers.map((cover, position) => {
-              const url = versions[position] && `/api/studio?id=${id}&cover=${position}&v=${versions[position]}`;
-              return (
-                <div key={position} className="panel concept">
-                  <strong>{cover.direction}</strong>
-                  <h3>{cover.title}</h3>
-                  {url && <a href={url} target="_blank" rel="noreferrer">
-                    <img src={url} alt={cover.title} />
-                  </a>}
-                  <div className="cover-actions">
-                    <button className={url ? '' : 'primary'} disabled={busy} onClick={() => start({ id, position })}>
-                      {url ? '重新生成' : '生成封面'}
-                    </button>
-                    {url && <a href={url} download={cover.title + '.png'}>下载 PNG</a>}
-                  </div>
-                  <p className="post-copy">{cover.body}</p>
-                  <p><b>融合思路</b> {cover.fusion}</p>
-                  {references(cover.sources)}
-                  <p><b>构图与配色</b> {cover.composition}</p>
-                  <details><summary>生图提示词</summary><p>{cover.prompt}</p></details>
-                </div>
-              );
-            })}
+            {result.covers.map((cover, position) => cover && (
+              <div key={position} className="panel concept">
+                <CoverHeader studio={studio} position={position} />
+                <h3>{cover.title}</h3>
+                <CoverImages studio={studio} position={position} />
+                <p className="post-copy">{cover.body}</p>
+                <p><b>融合思路</b> {cover.fusion}</p>
+                {references(cover.sources)}
+                <p><b>构图与配色</b> {cover.composition}</p>
+                <details><summary>生图提示词</summary><p>{cover.prompt}</p></details>
+              </div>
+            ))}
           </div>
-        </section>
+        </section>}
         <section>
           <h2>选题方向</h2>
           <ol className="panel report-topics">
             {result.topics.map((topic, index) => (
               <li key={index}>
-                <h3>{topic.title}</h3>
+                <h3>{topic.title}
+                  {result.covers.some(cover => cover?.topicIndex === index) && <span className="topic-selected">已选</span>}
+                </h3>
                 <p>{topic.hook}</p>
                 <p className="muted">{topic.composition}</p>
                 {references(topic.sources)}
