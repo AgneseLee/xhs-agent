@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { enableAutoVacuum } from './storage.mjs';
 import { clock } from './rules.mjs';
 
 export class Busy extends Error {}
@@ -165,6 +166,14 @@ export class State {
       INSERT OR IGNORE INTO popular_post (id, title, author, text, likes, comments, captured_at, screenshot)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, title, author, text, likes, comments, Date.now(), screenshot);
+  }
+
+  deletePopularPost(id) {
+    if (!this.hasPopularPost(id)) return false;
+    enableAutoVacuum(this.db);
+    const { changes } = this.db.prepare('DELETE FROM popular_post WHERE id=?').run(id);
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    return changes > 0;
   }
 
   popularPosts() {

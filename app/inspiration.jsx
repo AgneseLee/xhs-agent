@@ -45,7 +45,7 @@ export function useStudio(request) {
       });
       setHistory(data.history);
       setReport(data.report);
-      setId(data.report.id);
+      setId(data.report?.id ?? '');
       if (!job.id) window.scrollTo(0, 0);
     } catch (problem) {
       setError(problem.message);
@@ -57,6 +57,7 @@ export function useStudio(request) {
   return {
     history, id, setId, report: report?.id === id ? report : null, error, active, busy: sending || Boolean(active),
     start: job => submit(job, 'POST'),
+    deleteReport: () => submit({ id, action: 'report' }, 'DELETE'),
     deleteCover: position => submit({ id, position }, 'DELETE'),
     async saveDraft(draft) {
       const data = await request('/api/draft', {
@@ -147,7 +148,7 @@ function CoverHeader({ studio, position }) {
     <button type="button" className="icon-button close" title="删除封面" aria-label={`删除封面「${title}」`}
       disabled={studio.busy} onClick={() => setConfirm(true)}>×</button>
     {confirm && <ConfirmationDialog title="删除这张封面？"
-      message={`将永久删除「${title}」的原图、文案、候选标题和所有变体。保留对应选题，不会自动补图。`}
+      message={`将永久删除「${title}」的原图、文案、候选标题和所有变体。不会自动补图。`}
       onClose={() => setConfirm(false)} onConfirm={() => studio.deleteCover(position)} />}
   </div>;
 }
@@ -210,7 +211,8 @@ export function Inspiration({ studio, posts, onOpen }) {
     return <div className="report-sources">
       {numbers.map(number => {
         const post = sources[number - 1];
-        return post && <button key={number} type="button" title={post.title}
+        if (!post) return <small key={number} className="muted">素材 {number} 已删除</small>;
+        return <button key={number} type="button" title={post.title}
           onClick={() => onOpen(post)}>素材 {number}</button>;
       })}
     </div>;
@@ -220,7 +222,9 @@ export function Inspiration({ studio, posts, onOpen }) {
     <article className="inspiration">
       {active && <p className="notice" role="status">{progress}，可离开页面，稍后从历史报告查看。</p>}
       {error && <div className="notice error" role="alert">
-        {error} {!result && <button disabled={busy} onClick={() => start({ id })}>重试分析</button>}
+        {error} {!result && (sources.every(Boolean)
+          ? <button disabled={busy} onClick={() => start({ id })}>重试分析</button>
+          : '部分素材已删除，请返回热门帖子重新选择。')}
       </div>}
       {result && <>
         <section>
@@ -252,21 +256,6 @@ export function Inspiration({ studio, posts, onOpen }) {
             ))}
           </div>
         </section>}
-        <section>
-          <h2>选题方向</h2>
-          <ol className="panel report-topics">
-            {result.topics.map((topic, index) => (
-              <li key={index}>
-                <h3>{topic.title}
-                  {result.covers.some(cover => cover?.topicIndex === index) && <span className="topic-selected">已选</span>}
-                </h3>
-                <p>{topic.hook}</p>
-                <p className="muted">{topic.composition}</p>
-                {references(topic.sources)}
-              </li>
-            ))}
-          </ol>
-        </section>
         <details className="panel source-notes">
           <summary>逐篇分析 · {notes.length} 篇</summary>
           <p className="muted">依据详情截图和可读正文分析。视频帧可能与发布封面不同。</p>

@@ -11,6 +11,7 @@ async function analyze(ids) {
   const input = [];
   try {
     const posts = new Map(archive.popularPosts().map(post => [post.id, post]));
+    if (ids.some(key => !posts.has(key))) throw new Error('部分素材已删除，请重新选择帖子分析。');
     const pending = ids.filter(post => !studio.note(post));
     const save = studio.db.prepare('INSERT OR IGNORE INTO notes VALUES (?, ?)');
     while (pending.length) {
@@ -50,12 +51,12 @@ async function run() {
   if (action === 'analyze') {
     const result = await analyze(studio.report(id).ids);
     return drawBatch('正在绘制封面', result.covers, async (cover, index) => {
-      studio.saveCover(token, index, await generateCover(cover.prompt, directory));
+      studio.saveCover(token, index, await generateCover(cover));
     });
   }
   if (action === 'cover') {
     const cover = studio.report(id).result.covers[position];
-    studio.saveCover(token, position, await generateCover(cover.prompt, directory));
+    studio.saveCover(token, position, await generateCover(cover));
     return;
   }
   const original = studio.image(id, position);
@@ -63,9 +64,10 @@ async function run() {
     studio.saveTitles(token, position, await generateTitles(original));
     return;
   }
+  const { animal } = studio.report(id).result.covers[position];
   const changes = ['改变面部表情和情绪', '改变肢体动作和姿势', '改变镜头视角和构图'];
   return drawBatch('正在生成变体', changes, async change => {
-    studio.saveVariant(token, position, await generateCover(change, directory, original));
+    studio.saveVariant(token, position, await generateCover({ animal, prompt: change }, original));
   });
 }
 

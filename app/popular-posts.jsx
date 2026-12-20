@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { ConfirmationDialog } from './confirmation-dialog.jsx';
 import { Inspiration, ReportPicker, useStudio } from './inspiration.jsx';
 
 const capturedTime = new Intl.DateTimeFormat('zh-CN', {
@@ -12,6 +13,8 @@ export function PopularPosts({ request }) {
   const [checked, setChecked] = useState(new Set());
   const [posts, setPosts] = useState(null);
   const [error, setError] = useState('');
+  const [confirmation, setConfirmation] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const [selectedPost, setSelectedPost] = useState(null);
 
   useEffect(() => {
@@ -29,6 +32,26 @@ export function PopularPosts({ request }) {
     setChecked(next);
   }
 
+  async function deletePost(id) {
+    setDeleting(true);
+    setError('');
+    try {
+      await request('/api/popular', {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id }),
+      });
+      setPosts(current => current.filter(post => post.id !== id));
+      setChecked(current => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+    } catch (problem) {
+      setError(problem.message);
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   const all = checked.size === posts?.length;
   return (
     <>
@@ -38,7 +61,15 @@ export function PopularPosts({ request }) {
           <h1>{studio.id ? studio.report?.result?.name || '爆款分析' : '热门帖子'}</h1>
           <p className="muted">{studio.id ? '宠物插画创作报告' : '点赞超过 1,000 · 评论超过 300'}</p>
         </div>
-        <ReportPicker studio={studio} />
+        <div className="panel-actions">
+          {studio.report && <button className="danger" disabled={studio.report.active}
+            onClick={() => setConfirmation({
+              title: '删除这份报告？',
+              message: '将永久删除报告、封面和所有变体。保留热门帖子和已保存的手机草稿。',
+              onConfirm: studio.deleteReport,
+            })}>删除报告</button>}
+          <ReportPicker studio={studio} />
+        </div>
       </div>
       {(error || studio.error) && <p className="notice error" role="alert">{error || studio.error}</p>}
       {!error && !posts && <p className="panel popular-empty" role="status">正在读取热门帖子…</p>}
@@ -52,7 +83,7 @@ export function PopularPosts({ request }) {
             onChange={() => setChecked(all ? new Set() : new Set(posts.map(post => post.id)))} /> 全选</label>
           <span className="muted">已选 {checked.size} / {posts.length} 篇</span>
           {checked.size > 0 && !all && <button className="clear-posts" onClick={() => setChecked(new Set())}>清空</button>}
-          <button className="primary" disabled={!checked.size || studio.busy}
+          <button className="primary" disabled={!checked.size || studio.busy || deleting}
             onClick={() => studio.start({ posts: [...checked] })}>分析爆款</button>
         </div>
         <div className="popular-list">
@@ -61,10 +92,18 @@ export function PopularPosts({ request }) {
               <input type="checkbox" aria-label={`选择「${post.title}」`} checked={checked.has(post.id)}
                 onChange={() => toggle(post.id)} />
               <PopularPost post={post} onOpen={setSelectedPost} />
+              <button type="button" className="icon-button close danger" disabled={deleting}
+                title="删除帖子" aria-label={`删除帖子「${post.title}」`}
+                onClick={() => setConfirmation({
+                  title: '删除这篇热门帖子？',
+                  message: `将永久删除本地收藏「${post.title}」及截图。历史报告保留分析，但无法再查看原帖。`,
+                  onConfirm: () => deletePost(post.id),
+                })}>×</button>
             </div>
           ))}
         </div>
       </>}
+      {confirmation && <ConfirmationDialog {...confirmation} onClose={() => setConfirmation(null)} />}
       {selectedPost && <PopularPostDialog post={selectedPost} onClose={() => setSelectedPost(null)} />}
     </>
   );

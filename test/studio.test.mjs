@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DELETE as deletePost } from '../app/api/popular/route.js';
+import { synthesize } from '../src/inspiration.mjs';
+import { State } from '../src/state.mjs';
 import { Studio } from '../src/studio.mjs';
 import { DELETE } from '../app/api/studio/route.js';
 
@@ -14,6 +17,15 @@ function openStudio(t) {
     rmSync(directory, { recursive: true, force: true });
   });
   return { studio, directory };
+}
+
+function useDirectory(t, directory) {
+  const previous = process.env.XHS_STATE_DIR;
+  process.env.XHS_STATE_DIR = directory;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XHS_STATE_DIR;
+    else process.env.XHS_STATE_DIR = previous;
+  });
 }
 
 test('studio rejects overlapping work and keeps the last cover if regeneration fails', t => {
@@ -59,12 +71,7 @@ test('a cover batch stays active while each finished image becomes available', t
 
 test('deleting a cover removes its assets without renumbering the others, even after reopening', async t => {
   const { studio, directory } = openStudio(t);
-  const previous = process.env.XHS_STATE_DIR;
-  process.env.XHS_STATE_DIR = directory;
-  t.after(() => {
-    if (previous === undefined) delete process.env.XHS_STATE_DIR;
-    else process.env.XHS_STATE_DIR = previous;
-  });
+  useDirectory(t, directory);
   const { id, token } = studio.start({ posts: ['a'] });
   const topics = ['A', 'B', 'C', 'D', 'E'];
   const covers = [0, 2, 4].map(topicIndex => ({ topicIndex }));
@@ -164,4 +171,101 @@ test('saved status follows the cover version, permits resaving and clears on red
   studio.saveCover(redraw.token, 0, Buffer.from('new'));
   studio.finish(redraw.token);
   assert.equal(studio.report(id).result.covers[0].draftSavedAt, undefined);
+});
+
+test('deleting a post frees screenshot storage and keeps existing report analysis', async t => {
+  const { studio, directory } = openStudio(t);
+  useDirectory(t, directory);
+  const state = new State(directory);
+  t.after(() => state.close());
+  const post = 'a'.repeat(20);
+  state.savePopularPost({ id: post, title: '猫', author: 'A', text: '猫', likes: 2000, comments: 400,
+    screenshot: Buffer.alloc(1024 * 1024) });
+  state.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const size = () => statSync(join(directory, 'state.sqlite')).size;
+  const before = size();
+  const remove = (id, origin = 'http://localhost') => deletePost(new Request('http://localhost/api/popular', {
+    method: 'DELETE', headers: { host: 'localhost', origin }, body: JSON.stringify({ id }),
+  }));
+  const { id, token } = studio.start({ posts: [post] });
+  assert.equal((await remove(post, 'https://other.test')).status, 403);
+  assert.equal((await remove('bad')).status, 400);
+  assert.equal((await remove(post)).status, 409);
+  studio.db.prepare('INSERT INTO notes VALUES (?, ?)').run(post, JSON.stringify({ id: post }));
+  studio.db.prepare('UPDATE reports SET result=? WHERE id=?').run('{"covers":[]}', id);
+  studio.finish(token);
+  assert.equal((await remove(post)).status, 200);
+  assert.equal(state.hasPopularPost(post), false);
+  assert.equal(state.popularScreenshot(post), undefined);
+  assert.ok(size() < before);
+  assert.deepEqual(studio.report(id).notes, [{ id: post }]);
+  assert.equal((await remove(post)).status, 404);
+});
+
+test('report deletion requires an explicit action and only deletes the selected report and its images', async t => {
+  const { studio, directory } = openStudio(t);
+  useDirectory(t, directory);
+  const first = studio.start({ posts: ['a'] });
+  studio.finish(first.token);
+  const { id, token } = studio.start({ posts: ['a'] });
+  studio.db.prepare('INSERT INTO notes VALUES (?, ?)').run('a', '{"id":"a"}');
+  studio.db.prepare('UPDATE reports SET result=? WHERE id=?').run('{"covers":[{}]}', id);
+  studio.saveCover(token, 0, Buffer.from('cover'));
+  studio.saveVariant(token, 0, Buffer.from('variant'));
+  const variant = studio.report(id).variants[0][0];
+  const remove = action => DELETE(new Request('http://localhost/api/studio', {
+    method: 'DELETE', headers: { host: 'localhost', origin: 'http://localhost' }, body: JSON.stringify({ id, action }),
+  }));
+  assert.equal((await remove('report')).status, 409);
+  studio.finish(token);
+  assert.equal((await remove()).status, 400);
+  assert.ok(studio.image(id, 0));
+  const response = await remove('report');
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.report, null);
+  assert.deepEqual(data.history.map(entry => entry.id), [first.id]);
+  assert.equal(studio.image(id, 0), undefined);
+  assert.equal(studio.image(id, 0, variant), undefined);
+  assert.deepEqual(studio.note('a'), { id: 'a' });
+});
+
+test('synthesis requests five covers and passes each creative direction to the image generator', async t => {
+  const { directory } = openStudio(t);
+  const binary = join(directory, 'fake-codex.mjs');
+  writeFileSync(binary, `#!${process.execPath}
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const { properties } = JSON.parse(readFileSync('schema.json', 'utf8'));
+assert.equal(properties.topics, undefined);
+assert.equal(properties.covers.minItems, 5);
+assert.equal(properties.covers.maxItems, 5);
+assert.deepEqual(properties.covers.items.properties.animal.enum, ['猫咪', '兔子', '小鸭', '狗狗']);
+assert.equal(properties.covers.items.properties.direction, undefined);
+const prompt = readFileSync(0, 'utf8');
+assert.deepEqual(prompt.match(/情绪共鸣|脑洞反差|极致可爱/g), ['情绪共鸣', '脑洞反差', '极致可爱', '极致可爱', '极致可爱']);
+const covers = ['猫咪', '兔子', '小鸭', '狗狗', '猫咪'].map((animal, i) => ({
+  animal, sources: [1], prompt: ['金眼黑猫', '垂耳兔', '灰色小鸭', '斑点狗', '绿眼白猫'][i],
+}));
+console.log(JSON.stringify({ insights: [], covers }));
+`, { mode: 0o700 });
+  const previous = process.env.XHS_CODEX_BIN;
+  process.env.XHS_CODEX_BIN = binary;
+  t.after(() => {
+    if (previous === undefined) delete process.env.XHS_CODEX_BIN;
+    else process.env.XHS_CODEX_BIN = previous;
+  });
+  const { covers } = await synthesize([{}]);
+  assert.deepEqual(covers.map(c => c.direction), ['情绪共鸣', '脑洞反差', '极致可爱', '极致可爱', '极致可爱']);
+  assert.match(covers[0].prompt, /虹膜.*瞳孔/s);
+  assert.match(covers[0].prompt, /金眼黑猫/);
+  assert.match(covers[1].prompt, /兔唇/);
+  assert.match(covers[2].prompt, /扁嘴.*灰色小鸭/s);
+  assert.match(covers[3].prompt, /犬眼/);
+  assert.match(covers[4].prompt, /绿眼白猫/);
+  for (const cover of covers) {
+    assert.ok(cover.prompt.includes(cover.direction));
+    assert.ok(cover.prompt.includes(`主角：${cover.animal}`));
+    assert.doesNotMatch(cover.prompt, /深棕点眼|奶油黄的软团子/);
+  }
 });

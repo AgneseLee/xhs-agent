@@ -33,12 +33,15 @@ export async function DELETE(request) {
   const forbidden = checkLocalRequest(request);
   if (forbidden) return forbidden;
   const data = await request.json().catch(() => null);
-  if (typeof data?.id !== 'string' || !Number.isInteger(data.position)) {
-    return json({ error: '请选择要删除的封面。' }, 400);
+  const report = data?.action === 'report' && data.position === undefined;
+  const cover = data?.action === undefined && Number.isInteger(data?.position);
+  if (typeof data?.id !== 'string' || (!report && !cover)) {
+    return json({ error: '请选择要删除的报告或封面。' }, 400);
   }
   const studio = new Studio(directory());
   try {
-    studio.deleteCover(data.id, data.position);
+    if (report) studio.deleteReport(data.id);
+    else studio.deleteCover(data.id, data.position);
     return json({ history: studio.history(), report: studio.report(data.id) });
   } catch (error) {
     return json({ error: error.message }, 409);

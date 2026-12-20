@@ -10,9 +10,9 @@ export const runtime = 'nodejs';
 export async function POST(request) {
   const forbidden = checkLocalRequest(request);
   if (forbidden) return forbidden;
-  const { id, position, version, images, title, body } = await request.json().catch(() => null) ?? {};
+  const { id, position, version, images, title } = await request.json().catch(() => null) ?? {};
   if (typeof id !== 'string' || !Number.isInteger(position) || typeof version !== 'string'
-    || typeof title !== 'string' || !title.trim() || /[\r\n]/u.test(title) || typeof body !== 'string'
+    || typeof title !== 'string' || !title.trim() || /[\r\n]/u.test(title)
     || !Array.isArray(images) || !images.length || new Set(images).size !== images.length
     || images.some(value => value !== null && !Number.isSafeInteger(value))) {
     return json({ error: '请填写标题并选择图片。' }, 400);
@@ -29,7 +29,7 @@ export async function POST(request) {
         const files = images.map(variant => studio.image(id, position, variant));
         if (files.some(file => !file)) throw new Error('图片已失效，请重新选择。');
         const options = { binary: process.env.XHS_AGENT_DEVICE, serial: process.env.XHS_SERIAL, resume: true };
-        await withApp(options, app => saveDraft(app, { title: title.trim(), body, images: files }));
+        await withApp(options, app => saveDraft(app, { title: title.trim(), images: files }));
         studio.markDraftSaved(token, position);
       } finally {
         studio.finish(token);

@@ -39,8 +39,8 @@ async function waitFor(app, text, stable = false) {
   return app.snapshot();
 }
 
-// The picker recycles indistinguishable group refs. Use the visible label or checkbox bounds.
-async function tapPicker(app, node) {
+// Album and topic lists recycle group refs. Tap the visible label or checkbox bounds.
+async function tapCenter(app, node) {
   const { x, y, width, height } = node.rect;
   await app.run('press', String(Math.round(x + width / 2)), String(Math.round(y + height / 2)), '--settle');
 }
@@ -53,12 +53,12 @@ async function openAlbum(app, album, count) {
   screen = await waitFor(app, '从相册选择');
   await app.press(screen, screen.one(byLabel('从相册选择'), '从相册选择'));
   screen = await waitFor(app, '草稿箱', true);
-  await tapPicker(app, screen.one(node => node.kind === 'text' && node.label === '全部', '相册菜单'));
+  await tapCenter(app, screen.one(node => node.kind === 'text' && node.label === '全部', '相册菜单'));
   screen = await waitFor(app, album, true);
   const name = screen.one(byLabel(album), '本次传入的相册');
   const row = screen.parent(name);
   if (!screen.children(row).some(byLabel(String(count)))) throw new Error('手机相册图片数量不符，请检查手机。');
-  await tapPicker(app, name);
+  await tapCenter(app, name);
   return waitFor(app, '草稿箱', true);
 }
 
@@ -79,7 +79,7 @@ async function choosePhotos(app, album, count) {
     }
     const index = checks.findIndex(node => !node.selected);
     if (index < 0) throw new Error('无法定位下一张图片，请检查手机相册。');
-    await tapPicker(app, checks[index]);
+    await tapCenter(app, checks[index]);
     screen = await waitFor(app, `下一步(${number})`);
     const checked = photoChecks(screen)[index];
     if (!checked?.selected || !screen.children(checked).some(byLabel(String(number)))) {
@@ -95,11 +95,11 @@ function beatTemplate(screen) {
 }
 
 async function createVideo(app, picker) {
-  await tapPicker(app, picker.one(byLabel('一键成片'), '一键成片'));
+  await tapCenter(app, picker.one(byLabel('一键成片'), '一键成片'));
   let screen = await waitFor(app, '原片卡点');
   const template = beatTemplate(screen);
   if (!template.selected) {
-    await tapPicker(app, template.tile);
+    await tapCenter(app, template.tile);
     const deadline = Date.now() + 25000;
     do {
       await delay(400);
@@ -113,19 +113,45 @@ async function createVideo(app, picker) {
   if (new Set(next.map(node => JSON.stringify(node.rect))).size !== 1) {
     throw new Error('无法确认视频编辑页的下一步按钮。');
   }
-  await tapPicker(app, next[0]);
+  await tapCenter(app, next[0]);
   return waitFor(app, '添加标题');
 }
 
-async function fillDraft(app, screen, title, body) {
-  for (const [name, text] of [['添加标题', title], ['添加作品描述', body]]) {
-    const input = field(screen, name);
-    if (input.value) throw new Error('手机编辑框已有内容，已停止填写。');
-    if (text) {
-      await app.run('fill', screen.ref(input), text, '--settle');
-      screen = await app.snapshot();
+async function selectRecommendedTags(app, screen) {
+  const selected = new Set();
+  // Each tap removes the chip and shifts the remaining recommendations left.
+  while (selected.size < 10) {
+    const tag = screen.nodes.find(node => {
+      if (node.kind !== 'text' || !/^#\S/u.test(node.label) || selected.has(node.label)) return false;
+      const chip = screen.parent(node);
+      return chip?.hittable && screen.parent(chip)?.kind === 'list';
+    });
+    if (!tag) break;
+    const before = field(screen, '添加作品描述').value;
+    try {
+      await tapCenter(app, tag);
+    } catch {
+      // The tap may have reached the phone. Only the description confirms it.
     }
+    screen = await app.snapshot();
+    const after = field(screen, '添加作品描述').value;
+    if (after === before) break;
+    if (after.trim() !== [...selected, tag.label].join(' ')) {
+      throw new Error('手机中的话题与所选推荐不一致，请检查。');
+    }
+    selected.add(tag.label);
   }
+  return screen;
+}
+
+async function fillDraft(app, screen, title) {
+  const input = field(screen, '添加标题');
+  if (input.value || field(screen, '添加作品描述').value) throw new Error('手机编辑框已有内容，已停止填写。');
+  await app.run('fill', screen.ref(input), title, '--settle');
+  screen = await app.snapshot();
+  if (field(screen, '添加标题').value !== title) throw new Error('手机中的标题不一致，请检查长度及内容。');
+  screen = await selectRecommendedTags(app, screen);
+  const body = field(screen, '添加作品描述').value;
   const done = node => !node.editable && node.hittable && node.label === '完成';
   if (screen.nodes.some(done)) {
     await app.press(screen, screen.one(done, '完成填写'));
@@ -137,13 +163,13 @@ async function fillDraft(app, screen, title, body) {
   return screen;
 }
 
-export async function saveDraft(app, { title, body, images }, transfer = transferImages) {
+export async function saveDraft(app, { title, images }, transfer = transferImages) {
   const before = await app.draftBox() ?? 0;
   const album = await transfer(app, images);
   app.leaveOpen = true;
   const picker = await choosePhotos(app, album, images.length);
   const editor = await createVideo(app, picker);
-  const screen = await fillDraft(app, editor, title, body);
+  const screen = await fillDraft(app, editor, title);
   const save = screen.one(node => !node.editable && node.hittable && node.label === '存草稿', '存草稿');
   try {
     await app.press(screen, save);

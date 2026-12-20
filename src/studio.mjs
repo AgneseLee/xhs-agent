@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { enableAutoVacuum } from './storage.mjs';
 
 export class Studio {
   constructor(directory) {
@@ -144,6 +145,25 @@ export class Studio {
         .run(token, position);
       this.db.prepare('UPDATE reports SET result=json_remove(result, ?, ?) WHERE token=?')
         .run(`$.covers[${position}].titles`, `$.covers[${position}].draftSavedAt`, token);
+    });
+  }
+
+  analyzingPost(id) {
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM reports, json_each(reports.posts)
+      WHERE token IS NOT NULL AND result IS NULL AND json_each.value=?
+    `).get(id));
+  }
+
+  deleteReport(id) {
+    enableAutoVacuum(this.db);
+    this.transaction(() => {
+      const row = this.db.prepare('SELECT token FROM reports WHERE id=?').get(id);
+      if (!row) throw new Error('报告不存在。');
+      if (row.token) throw new Error('报告正在生成，请稍后再试。');
+      this.db.prepare('DELETE FROM variants WHERE report=?').run(id);
+      this.db.prepare('DELETE FROM covers WHERE report=?').run(id);
+      this.db.prepare('DELETE FROM reports WHERE id=?').run(id);
     });
   }
 

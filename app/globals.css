@@ -312,7 +312,7 @@ dialog::backdrop { background: #15251d64; }
 .editor-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 16px; margin: 18px 0; padding: 0; min-width: 0; border: 0; }
 .editor-fields label { display: grid; align-content: start; gap: 5px; min-width: 0; font-size: 13px; font-weight: 600; }
 .editor-fields .wide { grid-column: 1 / -1; }
-.editor-fields input, .editor-fields select, .draft-dialog input[type="text"], .draft-dialog textarea {
+.editor-fields input, .editor-fields select, .draft-dialog input[type="text"] {
   width: 100%;
   min-width: 0;
   min-height: 40px;
@@ -328,9 +328,8 @@ dialog::backdrop { background: #15251d64; }
 .draft-dialog .editor { display: grid; gap: 16px; }
 .draft-dialog h2 { margin: 0; }
 .draft-dialog fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
-.draft-dialog legend, .draft-dialog .editor > label { font-weight: 600; }
-.draft-dialog textarea { display: block; resize: vertical; font: inherit; font-weight: 400; }
-.draft-dialog input, .draft-dialog textarea, .draft-photos { margin-top: 6px; accent-color: var(--accent); }
+.draft-dialog legend { font-weight: 600; }
+.draft-dialog input, .draft-photos { margin-top: 6px; accent-color: var(--accent); }
 .draft-choice { display: flex; gap: 8px; align-items: baseline; cursor: pointer; padding-block: 2px; }
 .draft-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; max-height: 32dvh; overflow: auto; }
 .draft-photos label { position: relative; padding: 4px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; font-size: 13px; }
@@ -487,6 +486,7 @@ button.back-posts, button.clear-posts { padding: 0; color: var(--accent); border
 .post-choice { position: relative; min-width: 0; }
 .post-choice .popular-post { width: 100%; }
 .post-choice input { position: absolute; top: 12px; left: 12px; box-shadow: 0 0 0 3px #fff; border-radius: 3px; }
+.post-choice button.close { position: absolute; top: 6px; right: 6px; }
 .post-choice input:checked + button { outline: 2px solid var(--accent); background: var(--accent-soft); }
 .inspiration { overflow-wrap: anywhere; line-height: 1.7; }
 .inspiration > section { margin-bottom: 28px; }
@@ -509,11 +509,8 @@ button.back-posts, button.clear-posts { padding: 0; color: var(--accent); border
 .cover-variants img { aspect-ratio: 1; border: 1px solid var(--line); }
 .title-choices > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-block: 4px; }
 .report-sources button, .title-choices button { font-size: 13px; min-height: 28px; padding: 2px 8px; color: var(--accent); }
-.topic-selected { display: inline-block; margin-left: 8px; padding: 2px 8px; border-radius: var(--radius); color: var(--accent); background: var(--accent-soft); font-size: 13px; vertical-align: middle; }
-.report-topics { padding: 0 22px 0 44px; margin: 0; }
-.report-topics li, .source-notes section { padding: 16px 0; }
-.report-topics li + li, .source-notes section { border-top: 1px solid var(--line); }
-.report-topics p, .source-notes p { margin: 6px 0; }
+.source-notes section { padding: 16px 0; border-top: 1px solid var(--line); }
+.source-notes p { margin: 6px 0; }
 .source-notes { padding: 16px 22px; }
 .source-notes h3 { margin-top: 8px; }
 .inspiration summary { font-weight: 600; cursor: pointer; }

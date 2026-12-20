@@ -6,7 +6,6 @@ export function DraftDialog({ report, position, url, onSave, onClose }) {
   const titles = [...new Set([cover.title, ...(cover.titles || [])])];
   const photos = [null, ...(report.variants[position] || [])];
   const [title, setTitle] = useState('');
-  const [body, setBody] = useState(cover.body);
   const [images, setImages] = useState([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -29,7 +28,7 @@ export function DraftDialog({ report, position, url, onSave, onClose }) {
     setSaving(true);
     setError('');
     try {
-      await onSave({ id: report.id, position, version: report.versions[position], title, body, images });
+      await onSave({ id: report.id, position, version: report.versions[position], title, images });
       onClose();
     } catch (problem) {
       setError(problem.message);
@@ -71,9 +70,7 @@ export function DraftDialog({ report, position, url, onSave, onClose }) {
             })}
           </div>
         </fieldset>
-        <label>正文（可选）
-          <textarea disabled={saving} rows={4} value={body} onChange={event => setBody(event.target.value)} />
-        </label>
+        <small>不填写正文，按小红书推荐顺序添加最多 10 个话题。没有推荐也会保存。</small>
         {error && <p role="alert" className="notice error">{error}</p>}
         {saving && <p role="status">正在手机上生成视频并存草稿，请勿切换应用。</p>}
         <div className="editor-footer">
