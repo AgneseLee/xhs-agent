@@ -8,7 +8,7 @@ const job = JSON.parse(payload);
 const { id, token, position, action } = job;
 const studio = new Studio(directory);
 
-async function analyze(ids) {
+async function analyze({ ids, animal }) {
   const archive = new State(directory, { readOnly: true });
   const input = [];
   try {
@@ -31,7 +31,7 @@ async function analyze(ids) {
     archive.close();
   }
   studio.checkpoint(token, `已拆解 ${ids.length} 篇 · 正在融合选题与封面`);
-  const result = await synthesize(input);
+  const result = await synthesize(input, animal);
   studio.db.prepare('UPDATE reports SET result=? WHERE token=?').run(JSON.stringify(result), token);
   return result;
 }
@@ -51,7 +51,7 @@ async function drawBatch(label, items, draw) {
 
 async function run() {
   if (action === 'analyze') {
-    const result = await analyze(studio.report(id).ids);
+    const result = await analyze(studio.report(id));
     return drawBatch('正在绘制封面', result.covers, async (cover, index) => {
       studio.saveCover(token, index, await generateCover(cover));
     });

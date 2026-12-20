@@ -474,6 +474,7 @@ button.back-posts, button.clear-posts { padding: 0; color: var(--accent); border
   top: 8px;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 10px 16px;
@@ -482,7 +483,16 @@ button.back-posts, button.clear-posts { padding: 0; color: var(--accent); border
 }
 .analysis-bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .analysis-bar .primary { margin-left: auto; }
-.analysis-bar input, .post-choice input { width: 19px; height: 19px; accent-color: var(--accent); cursor: pointer; margin: 0; }
+.analysis-bar select, .analysis-bar input[type="text"] {
+  min-height: 36px;
+  padding: 5px 9px;
+  border: 1px solid var(--line-control);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+}
+.analysis-bar input[type="text"] { width: min(220px, 100%); }
+.analysis-bar input[type="checkbox"], .post-choice input { width: 19px; height: 19px; accent-color: var(--accent); cursor: pointer; margin: 0; }
 .post-choice { position: relative; min-width: 0; }
 .post-choice .popular-post { width: 100%; }
 .post-choice input { position: absolute; top: 12px; left: 12px; box-shadow: 0 0 0 3px #fff; border-radius: 3px; }

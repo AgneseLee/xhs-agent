@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { animalLimit } from './animals.mjs';
 import { enableAutoVacuum } from './storage.mjs';
 
 // Resolve the selected story on the server. A retry still works after refreshing the choices.
@@ -32,6 +33,9 @@ export class Studio {
         result TEXT, token TEXT, updated INTEGER NOT NULL, progress TEXT, error TEXT
       );
       CREATE UNIQUE INDEX IF NOT EXISTS one_active_report ON reports((1)) WHERE token IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS report_animals (
+        report TEXT PRIMARY KEY REFERENCES reports(id) ON DELETE CASCADE, animal TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS covers (
         report TEXT, position INTEGER, version TEXT, png BLOB,
         PRIMARY KEY(report, position)
@@ -64,7 +68,7 @@ export class Studio {
   }
 
   report(id) {
-    const row = this.db.prepare('SELECT * FROM reports WHERE id=?').get(id);
+    const row = this.db.prepare('SELECT reports.*, animal FROM reports LEFT JOIN report_animals ON report=id WHERE id=?').get(id);
     if (!row) return null;
     const { posts, token, result, created, progress, error } = row;
     const ids = JSON.parse(posts);
@@ -77,7 +81,7 @@ export class Studio {
       SELECT id, position, version, variant, story, created FROM animations WHERE report=? ORDER BY id DESC
     `).all(id).map(row => ({ ...row, story: JSON.parse(row.story) }));
     return {
-      id, created, progress, error, active: Boolean(token), ids, variants, animations,
+      id, animal: row.animal, created, progress, error, active: Boolean(token), ids, variants, animations,
       result: JSON.parse(result), notes: result ? ids.map(post => this.note(post)) : [],
       versions: Object.fromEntries(covers.map(cover => [cover.position, cover.version])),
     };
@@ -103,7 +107,7 @@ export class Studio {
     }
   }
 
-  start({ id, posts, position, version, variant = null, batch, choice, retry,
+  start({ id, posts, animal = null, position, version, variant = null, batch, choice, retry,
     action = position === undefined ? 'analyze' : 'cover' }) {
     return this.transaction(() => {
       if (this.db.prepare('SELECT 1 FROM reports WHERE token IS NOT NULL').get()) {
@@ -115,6 +119,12 @@ export class Studio {
         id = randomUUID();
         this.db.prepare('INSERT INTO reports (id, created, posts, updated) VALUES (?, ?, ?, ?)')
           .run(id, now, JSON.stringify(posts), now);
+        if (animal !== null) {
+          if (typeof animal !== 'string' || !animal.trim() || animal.trim().length > animalLimit || /[\r\n]/u.test(animal)) {
+            throw new Error(`请输入 1 至 ${animalLimit} 字的动物描述。`);
+          }
+          this.db.prepare('INSERT INTO report_animals (report, animal) VALUES (?, ?)').run(id, animal.trim());
+        }
       }
       const report = this.report(id);
       if (!report) throw new Error('报告不存在。');

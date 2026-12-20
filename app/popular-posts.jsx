@@ -1,12 +1,35 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { animals, animalLimit } from '../src/animals.mjs';
 import { ConfirmationDialog } from './confirmation-dialog.jsx';
 import { Inspiration, ReportPicker, useStudio } from './inspiration.jsx';
 
 const capturedTime = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short',
 });
+
+function AnalyzePosts({ studio, checked, deleting }) {
+  const [selection, setSelection] = useState('');
+  const [custom, setCustom] = useState('');
+  const animal = selection === 'custom' ? custom.trim() : selection || null;
+  const disabled = !checked.size || studio.busy || deleting;
+  return <>
+    {checked.size > 0 && <>
+      <label>本轮主角
+        <select value={selection} disabled={disabled} onChange={event => setSelection(event.target.value)}>
+          <option value="">自动选择</option>
+          {animals.map(name => <option key={name}>{name}</option>)}
+          <option value="custom">自定义</option>
+        </select>
+      </label>
+      {selection === 'custom' && <input type="text" aria-label="自定义动物" placeholder="例如，戴眼镜的水豚"
+        disabled={disabled} value={custom} maxLength={animalLimit} onChange={event => setCustom(event.target.value)} />}
+    </>}
+    <button className="primary" disabled={disabled || animal === ''}
+      onClick={() => studio.start({ posts: [...checked], animal })}>分析爆款</button>
+  </>;
+}
 
 export function PopularPosts({ request }) {
   const studio = useStudio(request);
@@ -59,7 +82,8 @@ export function PopularPosts({ request }) {
         <div>
           {studio.id && <button className="back-posts" onClick={() => studio.setId('')}>← 热门帖子</button>}
           <h1>{studio.id ? studio.report?.result?.name || '爆款分析' : '热门帖子'}</h1>
-          <p className="muted">{studio.id ? '宠物插画创作报告' : '点赞超过 1,000 · 评论超过 300'}</p>
+          <p className="muted">{studio.id ? '宠物插画创作报告' : '点赞超过 1,000 · 评论超过 300'}
+            {studio.report?.animal && ` · 本轮主角 ${studio.report.animal}`}</p>
         </div>
         <div className="panel-actions">
           {studio.report && <button className="danger" disabled={studio.report.active}
@@ -83,8 +107,7 @@ export function PopularPosts({ request }) {
             onChange={() => setChecked(all ? new Set() : new Set(posts.map(post => post.id)))} /> 全选</label>
           <span className="muted">已选 {checked.size} / {posts.length} 篇</span>
           {checked.size > 0 && !all && <button className="clear-posts" onClick={() => setChecked(new Set())}>清空</button>}
-          <button className="primary" disabled={!checked.size || studio.busy || deleting}
-            onClick={() => studio.start({ posts: [...checked] })}>分析爆款</button>
+          <AnalyzePosts studio={studio} checked={checked} deleting={deleting} />
         </div>
         <div className="popular-list">
           {posts.map(post => (

@@ -297,3 +297,68 @@ console.log(JSON.stringify({ type: 'thread.started', thread_id }));
   const png = await generateCover({ animal: '小鸭', prompt: '画面中的动物只允许小豆眼\n主角：小鸭\n雨天散步' });
   await generateCover({ animal: '小鸭', prompt: '改变姿势' }, png);
 });
+
+test('animal choice survives a failed analysis and stays scoped to its report', t => {
+  const { studio } = openStudio(t);
+  const posts = ['a'];
+  for (const animal of ['  ', 3, '猫\n狗', '鸭'.repeat(61)]) {
+    assert.throws(() => studio.start({ posts, animal }), /动物描述/);
+  }
+  assert.deepEqual(studio.history(), []);
+  const { id, token } = studio.start({ posts, animal: ' 戴眼镜的水豚 ' });
+  studio.finish(token, '中断');
+  const retry = studio.start({ id });
+  assert.equal(studio.report(id).animal, '戴眼镜的水豚');
+  studio.finish(retry.token);
+  studio.deleteReport(id);
+  assert.equal(studio.db.prepare('SELECT count(*) AS n FROM report_animals').get().n, 0);
+  const next = studio.start({ posts });
+  assert.equal(studio.report(next.id).animal, null);
+});
+
+test('all five covers honour a fixed animal, including custom animals without reference images', async t => {
+  const { directory } = openStudio(t);
+  const binary = join(directory, 'fake-animal.mjs');
+  writeFileSync(binary, `#!${process.execPath}
+import { readFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { join } from 'node:path';
+import assert from 'node:assert/strict';
+const prompt = readFileSync(0, 'utf8');
+assert.doesNotMatch(prompt, /猫咪、兔子、/);
+if (process.argv.includes('--output-schema')) {
+  const { properties } = JSON.parse(readFileSync('schema.json', 'utf8'));
+  const allowed = properties.covers.items.properties.animal.enum;
+  assert.equal(allowed.length, 1);
+  assert.ok(prompt.includes(allowed[0]));
+  const covers = Array.from({ length: 5 }, () => ({ animal: allowed[0], sources: [1], prompt: '散步' }));
+  console.log(JSON.stringify({ insights: [], covers }));
+} else {
+  assert.match(prompt, /戴眼镜的水豚/);
+  assert.doesNotMatch(prompt, /小鸭|猫眼|兔眼|犬眼/);
+  assert.equal(process.argv.includes('--image'), prompt.includes('改变姿势'));
+  const thread_id = crypto.randomUUID();
+  const directory = join(process.env.CODEX_HOME, 'generated_images', thread_id);
+  mkdirSync(directory, { recursive: true });
+  copyFileSync(process.env.TEST_IMAGE, join(directory, 'result.png'));
+  console.log(JSON.stringify({ type: 'thread.started', thread_id }));
+}
+`, { mode: 0o700 });
+  const previous = process.env;
+  process.env = { ...previous, XHS_CODEX_BIN: binary, CODEX_HOME: directory,
+    TEST_IMAGE: join(import.meta.dirname, '../assets/pet-style/duck.png') };
+  t.after(() => { process.env = previous; });
+  for (const animal of ['小鸭', '戴眼镜的水豚']) {
+    const { covers } = await synthesize([{}], animal);
+    assert.equal(covers.length, 5);
+    for (const cover of covers) {
+      assert.equal(cover.animal, animal);
+      assert.ok(cover.prompt.includes('主角：' + animal));
+      assert.match(cover.prompt, /彩铅/);
+    }
+    if (animal === '小鸭') assert.match(covers[0].prompt, /扁嘴/);
+    else {
+      const png = await generateCover(covers[0]);
+      await generateCover({ animal, prompt: '改变姿势' }, png);
+    }
+  }
+});
