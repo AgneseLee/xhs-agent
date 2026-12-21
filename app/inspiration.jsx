@@ -254,7 +254,7 @@ export function Inspiration({ studio, posts, onOpen }) {
           <div className="report-grid">
             {result.insights.map(({ finding, sources }, index) => (
               <div className="panel insight" key={index}>
-                <h3>{['画面焦点', '情绪共鸣', '文案互动'][index]}</h3>
+                <h3>{['画面焦点', '情绪共鸣', '文案拆解'][index]}</h3>
                 <p>{finding}</p>
                 {references(sources)}
               </div>
