@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { isEngagementType } from '../src/task-times.mjs';
 
 export const taskTypes = { search: '关键词搜索', home: '首页发现', publish: '草稿发布', reply: '评论回复' };
 
@@ -18,9 +19,31 @@ const actionOptions = [
   ['comment,like', '先评论，再点赞'],
 ];
 
+function StartTimes({ task, multiple }) {
+  const [extras, setExtras] = useState(() => (task.extraTimes ?? []).map((time, id) => ({ time, id })));
+  return (
+    <div className="start-times">
+      <label htmlFor="starttime">开始时间（北京时间）</label>
+      <div>
+        <input id="starttime" name="starttime" type="time" defaultValue={task.starttime} required />
+        {multiple && <button type="button" className="icon-button" aria-label="添加时间" title="添加时间"
+          onClick={() => setExtras([...extras, { id: crypto.randomUUID() }])}>＋</button>}
+      </div>
+      {multiple && extras.map(({ time, id }, index) => (
+        <div key={id}>
+          <input name="extraTimes" type="time" aria-label={`额外时间 ${index + 1}`} defaultValue={time} required />
+          <button type="button" className="icon-button close" aria-label={`删除额外时间 ${index + 1}`} title="删除时间"
+            onClick={() => setExtras(extras.filter(entry => entry.id !== id))}>×</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function TaskForm({ task, saving, error, onSave, onClose }) {
   const dialog = useRef(null);
   const [type, setType] = useState(task.type ?? 'search');
+  const engagement = isEngagementType(type);
 
   useEffect(() => {
     const element = dialog.current;
@@ -41,6 +64,9 @@ export function TaskForm({ task, saving, error, onSave, onClose }) {
       else if (name === 'actions') next[name] = value.split(',');
       else next[name] = Number(value);
     }
+    const extraTimes = fields.getAll('extraTimes');
+    if (extraTimes.length) next.extraTimes = extraTimes.sort();
+    else delete next.extraTimes;
     onSave(next);
   }
 
@@ -62,9 +88,7 @@ export function TaskForm({ task, saving, error, onSave, onClose }) {
           </label>
           {type === 'reply' ? <label key="interval">检查间隔（分钟）
             <input name="intervalMinutes" type="number" min="1" defaultValue={task.intervalMinutes ?? 5} required />
-          </label> : <label key="starttime">开始时间（北京时间）
-            <input name="starttime" type="time" defaultValue={task.starttime} required />
-          </label>}
+          </label> : <StartTimes task={task} multiple={engagement} />}
           {type === 'search' && <label className="wide">搜索关键词
             <input name="keyword" defaultValue={task.keyword} required />
           </label>}
@@ -72,7 +96,7 @@ export function TaskForm({ task, saving, error, onSave, onClose }) {
             <label className="wide">发布前暂停互动（秒）
               <input name="yieldBeforeSeconds" type="number" min="0" max="86399" defaultValue={task.yieldBeforeSeconds ?? 30} required />
             </label>
-          ) : (type === 'search' || type === 'home') && (
+          ) : engagement && (
             <>
               <label>互动方式
                 <select name="actions" defaultValue={task.actions?.join(',') ?? 'like,comment'}>

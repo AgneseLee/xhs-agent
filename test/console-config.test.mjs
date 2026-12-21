@@ -38,6 +38,27 @@ test('console saves task changes without replacing other settings or losing exte
   assert.deepEqual(configSnapshot(file), deleted);
 });
 
+test('extra times are unique within each engagement task and the earliest time determines list order', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'xhs-console-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const file = join(directory, 'config.json');
+  writeFileSync(file, JSON.stringify({ checkIntervalSeconds: 30, schedule: [] }));
+  const home = { id: 2, type: 'home', desc: '首页', starttime: '12:00', actions: ['like'], postCount: 3 };
+  const search = { ...home, id: 1, type: 'search', keyword: '兔子', starttime: '18:00', extraTimes: ['20:00', '08:00'] };
+  const schedule = [home, search];
+  const { revision } = saveSchedule(file, { revision: configSnapshot(file).revision, schedule });
+  assert.deepEqual(sortTasksByStartTime(configSnapshot(file).config.schedule), [search, home]);
+  assert.deepEqual(loadConfig(file).schedule[1].extraTimes, ['20:00', '08:00']);
+  for (const extraTimes of ['08:00', null, ['8:00'], ['24:00'], ['12:00'], ['08:00', '08:00']]) {
+    assert.throws(() => saveSchedule(file, { revision, schedule: [{ ...home, extraTimes }] }), /extraTimes/);
+  }
+  for (const type of ['publish', 'reply']) {
+    const task = { ...search, type, yieldBeforeSeconds: 30, intervalMinutes: 20 };
+    assert.throws(() => saveSchedule(file, { revision, schedule: [task] }), /extraTimes/);
+  }
+  assert.deepEqual(saveSchedule(file, { revision, schedule: [home] }).config.schedule, [home]);
+});
+
 test('console stores the recurring reply task in the schedule and sorts it after fixed-time tasks', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'xhs-console-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

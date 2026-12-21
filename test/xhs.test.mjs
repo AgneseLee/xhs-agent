@@ -861,6 +861,75 @@ test('engagement can resume after its start window and honors completed phases',
   assert.equal(dueAt('18:11:00'), undefined);
 });
 
+test('each engagement time keeps its own progress, window and completion across ticks', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const day = '2026-12-05';
+  const at = time => new Date(`${day}T${time}:00+08:00`);
+  const task = { id: 2, type: 'home', starttime: '12:00', extraTimes: ['18:05', '18:00'],
+    startWindowMinutes: 10, runWindowMinutes: 60, actions: ['like'], postCount: 3, maxPages: 1 };
+  const config = { schedule: [task] };
+  const report = time => scheduleStatus(state, config, at(time)).tasks[0];
+  const post = { id: 'one', title: '兔子', author: '作者', source: 'home' };
+  state.selectEngagementPost(day, 'home', post, post.id, task.actions);
+  state.completeEngagementPost(day, 'home', post.id);
+  state.phase(day, 'home', 'done');
+  const { slots } = report('18:01');
+  assert.deepEqual(slots.map(slot => [slot.slotTime, slot.status, slot.progress.posts.done, slot.progress.posts.target]),
+    [['12:00', 'done', 1, 3], ['18:00', 'due', 0, 3], ['18:05', 'upcoming', 0, 3]]);
+  assert.equal(report('18:01').status, 'due');
+  state.phase(day, 'home@18:00', 'engage');
+  assert.equal(report('18:11').slots[1].status, 'resumable');
+  const openApp = (_, work) => work({ async *pages() { yield []; } });
+  const run = () => tick(state, {}, config, at('18:11'), openApp);
+  assert.equal((await run())[0].job, 'home@18:00');
+  assert.equal((await run())[0].job, 'home@18:05');
+  assert.deepEqual(await run(), []);
+  assert.equal(report('18:11').status, 'done');
+  assert.deepEqual(report('18:11').slots.map(slot => slot.status), ['done', 'done', 'done']);
+});
+
+test('overlapping times use the oldest due slot across midnight and respect resets', (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const schedule = [{ id: 7, type: 'search', starttime: '00:01', extraTimes: ['23:59', '00:04'],
+    startWindowMinutes: 10, runWindowMinutes: 60 }];
+  const day = '2026-12-06';
+  const now = new Date(`${day}T00:02:00+08:00`);
+  const previous = dueEngagement(state, schedule, now);
+  assert.equal(previous.day, '2026-12-05');
+  assert.equal(previous.job, '7@23:59');
+  state.phase(previous.day, previous.job, 'done');
+  assert.equal(dueEngagement(state, schedule, now).job, '7');
+  state.resetTasks(day, now.getTime());
+  assert.equal(dueEngagement(state, schedule, now), undefined);
+  const future = dueEngagement(state, schedule, new Date(`${day}T00:04:00+08:00`));
+  assert.equal(future.job, `reset:${state.latestTaskReset().id}:7@00:04`);
+});
+
+test('manual and batch runs each choose one time and do not finish other slots', async (t) => {
+  const { state } = useState(t);
+  t.after(() => state.close());
+  const { day } = clock();
+  const task = { id: 1, type: 'search', keyword: '兔子', starttime: '12:00', extraTimes: ['08:00', '18:00'],
+    startWindowMinutes: 10, runWindowMinutes: 60, actions: ['like'], postCount: 1, maxPages: 1 };
+  const now = new Date(`${day}T18:02:00+08:00`);
+  const openApp = (_, work) => work({ async *pages() { yield []; } });
+  const expectedSlot = { day, time: '18:00' };
+  const manual = await runTaskNow(state, {}, task, { now, openApp, expectedSlot });
+  assert.equal(manual.job, 'search@18:00');
+  await assert.rejects(runTaskNow(state, {}, task, { now, openApp, expectedSlot }), /时段已变化/);
+  assert.equal(state.phase(day, 'search'), undefined);
+  assert.equal(state.phase(day, 'search@08:00'), undefined);
+  state.phase(day, 'search', 'done');
+  const { results } = await runAllTasks(state, {}, [task], { rerunId: 'batch', openApp });
+  assert.deepEqual(results.map(result => result.job), ['search@08:00']);
+  const rerun = await runTaskNow(state, {}, task, { now, rerunId: 'again', openApp });
+  assert.equal(rerun.job, 'manual:search@18:00:again');
+  const [report] = scheduleStatus(state, { schedule: [task] }, now).tasks;
+  assert.deepEqual(report.slots.map(slot => slot.manualRun), [undefined, undefined, rerun.job]);
+});
+
 test('disabled tasks are skipped by the scheduler, manual runs, and batches', async (t) => {
   const { state } = useState(t);
   t.after(() => state.close());

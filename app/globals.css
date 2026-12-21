@@ -233,6 +233,13 @@ td.task-name { width: 30%; }
 .task-title { display: block; margin-bottom: 2px; font-size: 15px; overflow-wrap: anywhere; }
 .time, .progress-count, .panel-footer time { font-variant-numeric: tabular-nums; }
 .time { font-weight: 600; white-space: nowrap; }
+.multi-time :is(.time, .task-status, .task-progress) > div {
+  display: grid;
+  justify-items: start;
+  align-content: center;
+  height: 64px;
+}
+.multi-time .progress-cell { width: 100%; white-space: nowrap; }
 .task-toggle-error { color: var(--danger); }
 button.task-switch {
   display: inline-flex;
@@ -312,6 +319,9 @@ dialog::backdrop { background: #15251d64; }
 .editor-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 16px; margin: 18px 0; padding: 0; min-width: 0; border: 0; }
 .editor-fields label { display: grid; align-content: start; gap: 5px; min-width: 0; font-size: 13px; font-weight: 600; }
 .editor-fields .wide { grid-column: 1 / -1; }
+.start-times { display: grid; gap: 5px; min-width: 0; }
+.start-times > div { display: flex; align-items: center; gap: 6px; }
+.start-times .icon-button { flex: none; color: var(--accent); }
 .editor-fields input, .editor-fields select, .draft-dialog input[type="text"] {
   width: 100%;
   min-width: 0;
@@ -357,6 +367,12 @@ dialog::backdrop { background: #15251d64; }
   .task-status { grid-area: 2 / 2; justify-self: end; }
   .task-progress { grid-area: 3 / 1; align-self: center; overflow-wrap: anywhere; }
   .task-actions { grid-area: 3 / 2; align-self: end; }
+  tr.multi-time { grid-template-columns: max-content max-content minmax(0, 1fr); }
+  .multi-time .task-name { grid-column: 1 / -1; padding-right: 52px; }
+  .multi-time .task-enabled { grid-column: 3; }
+  .multi-time .task-progress { grid-area: 2 / 3; }
+  .multi-time .progress-cell { white-space: normal; }
+  .multi-time .task-actions { grid-column: 1 / -1; }
   td.empty { grid-column: 1 / -1; }
   .progress-cell { min-width: 0; }
 }

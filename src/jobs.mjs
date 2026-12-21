@@ -1,18 +1,26 @@
 import { assessEngagement } from './comment-agent.mjs';
 import { replyToInbox } from './reply-job.mjs';
 import { clock, scheduledSlot } from './rules.mjs';
+import { isEngagementType, taskTimes } from './task-times.mjs';
 import { App, PostInteractionError, targetStillMoving } from './app.mjs';
 
 // Preserve the SQLite history for the three original jobs.
 const jobName = (id) => ({ 1: 'search', 2: 'home', 3: 'drafts' })[id] ?? String(id);
-const taskJobName = (id, day, reset) => reset?.day === day ? `reset:${reset.id}:${jobName(id)}` : jobName(id);
+
+function taskJobName(task, day, reset, slotTime = task.starttime) {
+  const base = jobName(task.id);
+  const name = slotTime === task.starttime ? base : `${base}@${slotTime}`;
+  return reset?.day === day ? `reset:${reset.id}:${name}` : name;
+}
+
 const startsAfterReset = (slot, reset) => !reset || slot.start > reset.at;
 const publicationId = (id, day, job) => job === jobName(id) ? day : job;
 const publicationWindowMs = 60_000;
 class PublicationExpired extends Error {}
 export class YieldForPublish extends Error {}
-export class BatchAlreadyStarted extends Error {}
-export class TaskDisabled extends Error {}
+export class TaskConflict extends Error {}
+export class BatchAlreadyStarted extends TaskConflict {}
+export class TaskDisabled extends TaskConflict {}
 
 export async function withApp(options, work) {
   const app = new App(options);
@@ -309,13 +317,13 @@ async function engageJob(app, state, day, task, job, assessPost = assessEngageme
 }
 
 export function engage(app, state, day, task, assessPost) {
-  return engageJob(app, state, day, task, taskJobName(task.id, day, state.latestTaskReset()), assessPost);
+  return engageJob(app, state, day, task, taskJobName(task, day, state.latestTaskReset()), assessPost);
 }
 
-function engagementWindow(state, task, now, since, reset) {
-  const slot = scheduledSlot(now, task.starttime);
+function engagementWindow(state, task, slotTime, now, since, reset) {
+  const slot = scheduledSlot(now, slotTime);
   const { day, start } = slot;
-  const job = taskJobName(task.id, day, reset);
+  const job = taskJobName(task, day, reset, slotTime);
   const phase = state.phase(day, job);
   const window = phase ? task.runWindowMinutes : task.startWindowMinutes;
   const due = task.enabled !== false && day >= since && startsAfterReset(slot, reset)
@@ -325,16 +333,23 @@ function engagementWindow(state, task, now, since, reset) {
 
 export function dueEngagement(state, schedule, now, since = '', reset = state.latestTaskReset()) {
   for (const task of schedule) {
-    if (task.type !== 'search' && task.type !== 'home') continue;
-    const { day, job, due, deadline } = engagementWindow(state, task, now, since, reset);
-    if (due) return { task, day, job, deadline };
+    if (!isEngagementType(task.type)) continue;
+    let earliest;
+    for (const time of taskTimes(task)) {
+      const window = engagementWindow(state, task, time, now, since, reset);
+      if (window.due && (!earliest || window.start < earliest.start)) earliest = window;
+    }
+    if (earliest) {
+      const { day, job, deadline } = earliest;
+      return { task, day, job, deadline };
+    }
   }
 }
 
 function publicationEligible(state, task, slot, since, reset) {
   const { day } = slot;
   if (task.enabled === false || day < since || !startsAfterReset(slot, reset)
-    || state.phase(day, taskJobName(task.id, day, reset)) === 'done') {
+    || state.phase(day, taskJobName(task, day, reset)) === 'done') {
     return false;
   }
   // Extra drafts after a successful publication require a manual run.
@@ -344,6 +359,23 @@ function publicationEligible(state, task, slot, since, reset) {
 function replyDue(task, now, lastCheck, reset) {
   return lastCheck === undefined || (reset && lastCheck < reset.at)
     || now.getTime() - lastCheck >= task.intervalMinutes * 60_000;
+}
+
+function engagementStatus(state, task, slotTime, { now, day, since, reset }) {
+  const window = engagementWindow(state, task, slotTime, now, since, reset);
+  const runDay = window.due ? window.day : day;
+  const job = taskJobName(task, runDay, reset, slotTime);
+  const manual = state.latestManualRun(runDay, job);
+  const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
+  let status = reset?.day === runDay ? 'pending' : 'upcoming';
+  if (task.enabled === false) status = 'disabled';
+  else if (phase === 'done') status = 'done';
+  else if (manual) status = 'resumable';
+  else if (window.due) status = phase ? 'resumable' : 'due';
+  else if (window.day === day && startsAfterReset(window, reset)) status = phase ? 'expired' : 'missed';
+  else if (reset?.day === runDay && phase) status = 'resumable';
+  return { slotTime, day: runDay, status, phase, manualRun: manual?.name,
+    progress: engagementProgress(state, runDay, task, manual?.name ?? job) };
 }
 
 export function scheduleStatus(state, config, now = new Date()) {
@@ -368,7 +400,7 @@ export function scheduleStatus(state, config, now = new Date()) {
       const expired = slot.day === day && now >= slot.start + publicationWindowMs;
       const due = slot.day === day && !expired && publicationEligible(state, task, slot, since, reset);
       const runDay = pending?.day ?? day;
-      const job = taskJobName(task.id, runDay, reset);
+      const job = taskJobName(task, runDay, reset);
       const manual = state.latestManualRun(runDay, job);
       const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
       const actionId = pending?.id ?? publicationId(task.id, runDay, manual?.name ?? job);
@@ -384,20 +416,14 @@ export function scheduleStatus(state, config, now = new Date()) {
       return { ...task, day: runDay, status, phase, actionStatus, manualRun: manual?.name };
     }
 
-    const window = engagementWindow(state, task, now, since, reset);
-    const runDay = window.due ? window.day : day;
-    const job = taskJobName(task.id, runDay, reset);
-    const manual = state.latestManualRun(runDay, job);
-    const phase = manual?.phase ?? state.phase(runDay, job) ?? null;
-    let status = reset?.day === runDay ? 'pending' : 'upcoming';
-    if (task.enabled === false) status = 'disabled';
-    else if (phase === 'done') status = 'done';
-    else if (manual) status = 'resumable';
-    else if (window.due) status = phase ? 'resumable' : 'due';
-    else if (window.day === day && startsAfterReset(window, reset)) status = phase ? 'expired' : 'missed';
-    else if (reset?.day === runDay && phase) status = 'resumable';
-    return { ...task, day: runDay, status, phase, manualRun: manual?.name,
-      progress: engagementProgress(state, runDay, task, manual?.name ?? job) };
+    const slots = taskTimes(task).map(time => engagementStatus(state, task, time, { now, day, since, reset }));
+    if (slots.length === 1) return { ...task, ...slots[0] };
+    // Manual and batch runs handle just one slot, even when several are due.
+    const current = slots.find(slot => slot.status === 'resumable')
+      ?? slots.find(slot => slot.status === 'due')
+      ?? slots.find(slot => slot.status !== 'done')
+      ?? slots.at(-1);
+    return { ...task, ...current, slots };
   });
   return {
     checkedAt: `${day} ${time}`,
@@ -427,12 +453,17 @@ async function runReplyTask(state, options, task, now, openApp) {
   };
 }
 
-export async function runTaskNow(state, options, task, { now = new Date(), openApp = withApp, rerunId, assessPost } = {}) {
+export async function runTaskNow(state, options, task, {
+  now = new Date(), openApp = withApp, rerunId, assessPost, expectedSlot,
+} = {}) {
   if (task.enabled === false) throw new TaskDisabled('该任务已关闭。');
   if (task.type === 'reply') return runReplyTask(state, options, task, now, openApp);
   const [current] = scheduleStatus(state, { schedule: [task] }, now).tasks;
+  if (expectedSlot && (expectedSlot.day !== current.day || expectedSlot.time !== current.slotTime)) {
+    throw new TaskConflict('待执行的时段已变化，请查看最新进度后再执行。');
+  }
   const reset = state.latestTaskReset();
-  const baseJob = taskJobName(task.id, current.day, reset);
+  const baseJob = taskJobName(task, current.day, reset, current.slotTime);
   const requestedJob = rerunId && `manual:${baseJob}:${rerunId}`;
   const previous = requestedJob && state.manualRun(requestedJob);
   if (previous?.phase === 'done' || (requestedJob && state.action('publish', requestedJob)?.status === 'done')) {
@@ -481,7 +512,7 @@ export async function tick(state, options, config, now = new Date(), openApp = w
   if (publication) {
     const slot = scheduledSlot(now, publication.starttime);
     const deadline = slot.start + publicationWindowMs;
-    const job = taskJobName(publication.id, slot.day, reset);
+    const job = taskJobName(publication, slot.day, reset);
     const { id, desc } = publication;
     if (slot.day === day && now < deadline && !state.pendingPublish()
       && publicationEligible(state, publication, slot, since, reset)) {

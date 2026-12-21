@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { ConfigConflict, loadConfig } from '../../../src/config.mjs';
-import { BatchAlreadyStarted, TaskDisabled, runAllTasks, runTaskNow } from '../../../src/jobs.mjs';
+import { TaskConflict, runAllTasks, runTaskNow } from '../../../src/jobs.mjs';
 import { Busy, State } from '../../../src/state.mjs';
 import { sortTasksByStartTime } from '../../task-order.mjs';
 import { checkLocalRequest, configFile, json } from '../local.js';
@@ -34,13 +34,13 @@ export async function POST(request) {
       const runOptions = { rerunId: data.rerunId };
       return json(await state.exclusive(() => all
         ? runAllTasks(state, device, data.sortByStartTime === true ? sortTasksByStartTime(schedule) : schedule, runOptions)
-        : runTaskNow(state, device, task, runOptions)));
+        : runTaskNow(state, device, task, { ...runOptions, expectedSlot: data.expectedSlot })));
     } finally {
       state.close();
     }
   } catch (error) {
     if (error instanceof Busy) return json({ error: '设备正在执行其他任务，请稍后重试。' }, 409);
-    if (error instanceof ConfigConflict || error instanceof BatchAlreadyStarted || error instanceof TaskDisabled) {
+    if (error instanceof ConfigConflict || error instanceof TaskConflict) {
       return json({ error: error.message }, 409);
     }
     return json({ error: error.message }, 500);

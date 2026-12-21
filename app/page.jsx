@@ -7,6 +7,7 @@ import { ExecutionLog } from './execution-log.jsx';
 import { PopularPosts } from './popular-posts.jsx';
 import { TaskForm, taskTypes } from './task-form.jsx';
 import { sortTasksByStartTime } from './task-order.mjs';
+import { taskTimes } from '../src/task-times.mjs';
 
 const statuses = {
   upcoming: '待开始',
@@ -130,7 +131,7 @@ function Progress({ task, current }) {
   return (
     <div className="progress-cell">
       <div className="progress-count"><strong>{posts.done}</strong> / {posts.target} 篇</div>
-      <progress max={posts.target} value={posts.done} aria-label={`${task.desc}完成篇数`} />
+      <progress max={posts.target} value={posts.done} aria-label={`${task.desc} ${current.slotTime} 完成篇数`} />
       <small>处理中 {posts.pending} · 点赞 {like.done} · 评论 {comment.done}</small>
     </div>
   );
@@ -154,6 +155,12 @@ function taskStatus(current, enabled) {
   if (!enabled) return 'disabled';
   if (current?.status !== 'disabled') return current?.status;
   if (current.phase === 'done' || current.actionStatus === 'done') return 'done';
+}
+
+function StatusBadge({ status, running }) {
+  return <span className={`badge ${running ? 'due' : status ?? ''}`}>
+    {running ? '执行中' : statuses[status] ?? '—'}
+  </span>;
 }
 
 export default function ConsolePage() {
@@ -352,7 +359,7 @@ function TaskPanel({ requestConfirmation }) {
     }
   }
 
-  function runNow(task, status) {
+  function runNow(task, status, current) {
     const rerun = status === 'done';
     let actions;
     if (task.type === 'publish') actions = '发布最老的一条草稿';
@@ -360,10 +367,12 @@ function TaskPanel({ requestConfirmation }) {
     else actions = task.actions.map((action) => action === 'like' ? '点赞' : '评论').join(' → ');
     const confirmDetail = rerun ? '\n本次会开启新一轮。'
       : task.actions ? '\n已选中的帖子会沿用选中时保存的动作。' : '';
+    const expectedSlot = current?.slots && { day: current.day, time: current.slotTime };
+    const slot = expectedSlot ? `仅执行 ${expectedSlot.time} 这一轮。` : '';
     requestConfirmation({
       title: `立即执行「${task.desc}」？`,
-      message: `本次操作为${actions}。${confirmDetail}`,
-      onConfirm: () => submitRun({ id: task.id, rerunId: rerun ? crypto.randomUUID() : undefined }, task.id),
+      message: `本次操作为${actions}。${slot}${confirmDetail}`,
+      onConfirm: () => submitRun({ id: task.id, expectedSlot, rerunId: rerun ? crypto.randomUUID() : undefined }, task.id),
     });
   }
 
@@ -477,27 +486,40 @@ function TaskPanel({ requestConfirmation }) {
                   const enabled = isToggling ? pendingToggle.enabled : task.enabled !== false;
                   const status = taskStatus(current, enabled);
                   const isRunning = running === task.id;
+                  const times = task.type === 'reply' ? [`每 ${task.intervalMinutes} 分钟`] : taskTimes(task);
+                  const multiple = times.length > 1;
+                  const slots = times.map((time, index) => {
+                    const slot = current?.slots?.[index];
+                    const report = !multiple ? current : slot?.slotTime === time ? slot : undefined;
+                    return { time, report, running: isRunning && (!multiple || time === current?.slotTime) };
+                  });
                   return (
-                    <tr role="row" key={task.id}>
+                    <tr role="row" key={task.id} className={multiple ? 'multi-time' : undefined}>
                       <td role="cell" className="task-name">
                         <strong className="task-title">{task.desc}</strong>
                         <small>{taskTypes[task.type]}{task.keyword ? ` · ${task.keyword}` : ''}</small>
                         {toggleError?.id === task.id && <small className="task-toggle-error" role="alert">{toggleError.message}</small>}
                       </td>
-                      <td role="cell" className="time">{task.type === 'reply' ? `每 ${task.intervalMinutes} 分钟` : task.starttime}</td>
+                      <td role="cell" className="time">
+                        {times.map(time => <div key={time}>{time}</div>)}
+                      </td>
                       <td role="cell" className="task-enabled"><button type="button" className="task-switch" role="switch" aria-checked={enabled}
                         aria-label={`启用 ${task.desc}`} disabled={busy || running !== null}
                         aria-disabled={pendingToggle !== null || undefined} aria-busy={isToggling}
                         onClick={() => toggleTask(task, !enabled)} /></td>
-                      <td role="cell" className="task-status"><span className={`badge ${isRunning ? 'due' : status ?? ''}`}>
-                        {isRunning ? '执行中' : statuses[status] ?? '—'}
-                      </span></td>
-                      <td role="cell" className="task-progress"><Progress task={task} current={current} /></td>
+                      <td role="cell" className="task-status">
+                        {slots.map(({ time, report, running }) => <div key={time}>
+                          <StatusBadge status={taskStatus(report, enabled)} running={running} />
+                        </div>)}
+                      </td>
+                      <td role="cell" className="task-progress">
+                        {slots.map(({ time, report }) => <div key={time}><Progress task={task} current={report} /></div>)}
+                      </td>
                       <td role="cell" className="task-actions">
                         <div className="row-actions">
                           <button type="button" className="run-task" aria-label={`立即执行 ${task.desc}`}
                             disabled={!enabled || configBusy || running !== null || status === 'pending-confirmation'}
-                            onClick={() => runNow(task, status)}>
+                            onClick={() => runNow(task, status, current)}>
                             <span className="play-icon" aria-hidden="true" />{isRunning ? '执行中…' : '立即执行'}
                           </button>
                           <ActionMenu id={`task-actions-${task.id}`} label={`${task.desc}的更多操作`} disabled={configBusy}>

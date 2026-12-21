@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isEngagementType } from './task-times.mjs';
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isText = (value) => typeof value === 'string' && Boolean(value.trim());
+const isTime = (value) => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(value);
 const isInteger = (value, min, max = Number.MAX_SAFE_INTEGER) =>
   Number.isSafeInteger(value) && value >= min && value <= max;
 
@@ -78,6 +80,13 @@ function validateConfig(config) {
     requireConfig(isText(task.desc), `${field}.desc`, '必须是非空文本');
     requireConfig(['search', 'home', 'publish', 'reply'].includes(task.type), `${field}.type`,
       '必须是 search、home、publish 或 reply');
+    if (task.extraTimes !== undefined) {
+      requireConfig(isEngagementType(task.type), `${field}.extraTimes`, '仅适用于搜索和首页任务');
+      requireConfig(Array.isArray(task.extraTimes) && task.extraTimes.every(isTime),
+        `${field}.extraTimes`, '必须是 HH:MM 格式的北京时间数组');
+      requireConfig(new Set([task.starttime, ...task.extraTimes]).size === task.extraTimes.length + 1,
+        `${field}.extraTimes`, '执行时间不能重复');
+    }
     if (task.type === 'reply') {
       requireConfig(!hasReply, 'schedule', '最多配置一个 reply 任务');
       requireConfig(isInteger(task.intervalMinutes, 1), `${field}.intervalMinutes`, '必须为正整数');
@@ -85,8 +94,7 @@ function validateConfig(config) {
       continue;
     }
 
-    requireConfig(typeof task.starttime === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(task.starttime),
-      `${field}.starttime`, '必须是 HH:MM 格式的北京时间');
+    requireConfig(isTime(task.starttime), `${field}.starttime`, '必须是 HH:MM 格式的北京时间');
     if (task.type === 'publish') {
       requireConfig(!hasPublish, 'schedule', '每天最多配置一个 publish 任务');
       requireConfig(isInteger(task.yieldBeforeSeconds, 0, 86_399), `${field}.yieldBeforeSeconds`, '必须是当天范围内的非负秒数');
