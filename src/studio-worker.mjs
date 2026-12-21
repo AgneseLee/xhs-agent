@@ -25,13 +25,16 @@ async function analyze({ ids, animal }) {
     ids.forEach((key, index) => {
       const { title, likes, comments } = posts.get(key);
       const { visual, emotion, copy, material, limitation } = studio.note(key);
-      input.push({ number: index + 1, title, likes, comments, visual, emotion, copy, material, limitation });
+      const body = archive.popularText(key).slice(0, 800);
+      input.push({ number: index + 1, title, body, likes, comments, visual, emotion, copy, material, limitation });
     });
   } finally {
     archive.close();
   }
   studio.checkpoint(token, `已拆解 ${ids.length} 篇 · 正在融合选题与封面`);
-  const result = await synthesize(input, animal);
+  const result = await synthesize(input, animal, studio.recentIdeas(), () => {
+    studio.checkpoint(token, '发现重复选题或素材覆盖不足，正在重新融合');
+  });
   studio.db.prepare('UPDATE reports SET result=? WHERE token=?').run(JSON.stringify(result), token);
   return result;
 }

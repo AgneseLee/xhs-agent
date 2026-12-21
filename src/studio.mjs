@@ -62,6 +62,14 @@ export class Studio {
     `).all();
   }
 
+  recentIdeas() {
+    const reports = this.db.prepare(`
+      SELECT result FROM reports WHERE result IS NOT NULL ORDER BY created DESC LIMIT 5
+    `).all();
+    return reports.flatMap(({ result }) => JSON.parse(result).covers.filter(Boolean)
+      .map(({ title, scene, fusion }) => ({ title, scene: scene || fusion?.slice(0, 120) })));
+  }
+
   note(id) {
     const row = this.db.prepare('SELECT data FROM notes WHERE post=?').get(id);
     return row && JSON.parse(row.data);

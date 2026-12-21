@@ -17,14 +17,14 @@ function AnalyzePosts({ studio, checked, deleting }) {
   return <>
     {checked.size > 0 && <>
       <label>本轮主角
-        <select value={selection} disabled={disabled} onChange={event => setSelection(event.target.value)}>
+        <select value={selection} onChange={event => setSelection(event.target.value)}>
           <option value="">自动选择</option>
           {animals.map(name => <option key={name}>{name}</option>)}
           <option value="custom">自定义</option>
         </select>
       </label>
       {selection === 'custom' && <input type="text" aria-label="自定义动物" placeholder="例如，戴眼镜的水豚"
-        disabled={disabled} value={custom} maxLength={animalLimit} onChange={event => setCustom(event.target.value)} />}
+        value={custom} maxLength={animalLimit} onChange={event => setCustom(event.target.value)} />}
     </>}
     <button className="primary" disabled={disabled || animal === ''}
       onClick={() => studio.start({ posts: [...checked], animal })}>分析爆款</button>

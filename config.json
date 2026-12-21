@@ -84,6 +84,18 @@
       ],
       "postCount": 10,
       "id": 1797352635000
+    },
+    {
+      "type": "search",
+      "desc": "搜索宠物插画并点赞，用作收集爆款",
+      "starttime": "23:51",
+      "keyword": "猫猫插画",
+      "actions": [
+        "like"
+      ],
+      "postCount": 10,
+      "minLikes": 1000,
+      "id": 1797781856136
     }
   ]
 }

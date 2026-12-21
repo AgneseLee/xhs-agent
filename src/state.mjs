@@ -176,6 +176,10 @@ export class State {
     return changes > 0;
   }
 
+  popularText(id) {
+    return this.db.prepare('SELECT text FROM popular_post WHERE id=?').get(id)?.text ?? '';
+  }
+
   popularPosts() {
     if (!this.hasPopularPosts) return [];
     return this.db.prepare(`

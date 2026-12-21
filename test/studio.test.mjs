@@ -241,11 +241,15 @@ assert.equal(properties.topics, undefined);
 assert.equal(properties.covers.minItems, 5);
 assert.equal(properties.covers.maxItems, 5);
 assert.deepEqual(properties.covers.items.properties.animal.enum, ['猫咪', '兔子', '小鸭', '狗狗']);
-assert.equal(properties.covers.items.properties.direction, undefined);
+assert.equal(properties.covers.items.properties.direction.type, 'string');
 const prompt = readFileSync(0, 'utf8');
-assert.deepEqual(prompt.match(/情绪共鸣|脑洞反差|极致可爱/g), ['情绪共鸣', '脑洞反差', '极致可爱', '极致可爱', '极致可爱']);
+assert.doesNotMatch(prompt, /情绪共鸣|脑洞反差|极致可爱/);
+const { posts, recent } = JSON.parse(prompt.split('\\n').at(-1));
+assert.equal(posts[0].body, '雨后去踩水');
+assert.equal(recent[0].scene, '领结歪了');
 const covers = ['猫咪', '兔子', '小鸭', '狗狗', '猫咪'].map((animal, i) => ({
-  animal, sources: [1], prompt: ['金眼黑猫', '垂耳兔', '灰色小鸭', '斑点狗', '绿眼白猫'][i],
+  animal, sources: [1, i % 4 + 2], direction: '雨天创意' + i, title: '雨天' + i,
+  scene: recent.length === 1 ? '领结歪了' : '踩水花' + i, prompt: ['金眼黑猫', '垂耳兔', '灰色小鸭', '斑点狗', '绿眼白猫'][i],
 }));
 console.log(JSON.stringify({ insights: [], covers }));
 `, { mode: 0o700 });
@@ -255,8 +259,12 @@ console.log(JSON.stringify({ insights: [], covers }));
     if (previous === undefined) delete process.env.XHS_CODEX_BIN;
     else process.env.XHS_CODEX_BIN = previous;
   });
-  const { covers } = await synthesize([{}]);
-  assert.deepEqual(covers.map(c => c.direction), ['情绪共鸣', '脑洞反差', '极致可爱', '极致可爱', '极致可爱']);
+  let retries = 0;
+  const notes = [{ body: '雨后去踩水' }, {}, {}, {}, {}];
+  const { covers } = await synthesize(notes, null, [{ scene: '领结歪了' }], () => retries++);
+  assert.equal(retries, 1);
+  assert.deepEqual(covers.map(c => c.direction), notes.map((_, i) => '雨天创意' + i));
+  assert.match(covers[0].prompt, /核心情节：踩水花0/);
   assert.match(covers[0].prompt, /虹膜.*瞳孔/s);
   assert.match(covers[0].prompt, /金眼黑猫/);
   assert.match(covers[1].prompt, /兔唇/);
@@ -267,7 +275,8 @@ console.log(JSON.stringify({ insights: [], covers }));
   for (const cover of covers) {
     assert.ok(cover.prompt.includes(cover.direction));
     assert.ok(cover.prompt.includes(`主角：${cover.animal}`));
-    assert.doesNotMatch(cover.prompt, /深棕点眼|奶油黄的软团子|小豆眼/);
+    assert.match(cover.prompt, /彩铅颗粒.*纸白.*成束概括/s);
+    assert.doesNotMatch(cover.prompt, /深棕点眼|奶油黄的软团子|小豆眼|细密/);
   }
 });
 
@@ -330,7 +339,9 @@ if (process.argv.includes('--output-schema')) {
   const allowed = properties.covers.items.properties.animal.enum;
   assert.equal(allowed.length, 1);
   assert.ok(prompt.includes(allowed[0]));
-  const covers = Array.from({ length: 5 }, () => ({ animal: allowed[0], sources: [1], prompt: '散步' }));
+  const covers = Array.from({ length: 5 }, (_, i) => ({
+    animal: allowed[0], sources: [1], title: '日记' + i, direction: '散步' + i, scene: '遇见' + i, prompt: '散步',
+  }));
   console.log(JSON.stringify({ insights: [], covers }));
 } else {
   assert.match(prompt, /戴眼镜的水豚/);
@@ -353,7 +364,7 @@ if (process.argv.includes('--output-schema')) {
     for (const cover of covers) {
       assert.equal(cover.animal, animal);
       assert.ok(cover.prompt.includes('主角：' + animal));
-      assert.match(cover.prompt, /彩铅/);
+      assert.match(cover.prompt, /彩铅颗粒.*成束概括/s);
     }
     if (animal === '小鸭') assert.match(covers[0].prompt, /扁嘴/);
     else {
