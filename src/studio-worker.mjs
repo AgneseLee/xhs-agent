@@ -76,7 +76,8 @@ async function run() {
     return;
   }
   if (action === 'titles') {
-    studio.saveTitles(token, position, await generateTitles(original));
+    const copyInsight = studio.report(id).result.insights?.[2]?.finding?.trim();
+    studio.saveTitles(token, position, await generateTitles(original, copyInsight));
     return;
   }
   const { animal } = studio.report(id).result.covers[position];
