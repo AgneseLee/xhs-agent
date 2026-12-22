@@ -22,7 +22,7 @@ function StoryChoices({ stories, busy, start }) {
   </>;
 }
 
-export function CoverAnimation({ studio, position, variant, url, history, onClose }) {
+export function CoverAnimation({ studio, position, variant, url, drawing, history, onClose }) {
   const dialog = useRef(null);
   const [removing, setRemoving] = useState(null);
   const { report, busy } = studio;
@@ -42,15 +42,19 @@ export function CoverAnimation({ studio, position, variant, url, history, onClos
   return <dialog ref={dialog} className="draft-dialog animation-dialog" aria-labelledby="gif-title" onCancel={onClose}>
     <div className="editor">
       <div className="editor-heading">
-        <h2 id="gif-title">生成动图 · {source}</h2>
+        <h2 id="gif-title">{drawing ? '创作过程 GIF' : '生成动图'} · {source}</h2>
         <button className="icon-button close" aria-label="关闭" onClick={onClose}>×</button>
       </div>
       <div className="gif-source">
         <img src={url} alt={source} />
-        <div><b>{cover.title}</b><small>从这张图开始，动作原路返回，每 3 秒循环一次。</small></div>
+        <div><b>{cover.title}</b><small>{drawing
+          ? '从白纸起稿，逐步叠加彩铅和透明水彩。绘制 16 秒，成图停留 2.4 秒后循环。'
+          : '从这张图开始，动作原路返回，每 3 秒循环一次。'}</small></div>
       </div>
-      {stories ? <StoryChoices key={stories.batch} stories={stories} busy={busy} start={start} /> :
-        !busy && <button onClick={() => start('stories')}>生成 3 个分镜</button>}
+      {drawing && !busy && !history.some(item => item.version === version) &&
+        <button onClick={() => start('gif', { kind: 'drawing' })}>生成创作过程 GIF</button>}
+      {!drawing && (stories ? <StoryChoices key={stories.batch} stories={stories} busy={busy} start={start} /> :
+        !busy && <button onClick={() => start('stories')}>生成 3 个分镜</button>)}
       {report.active && <p role="status" className="notice">{report.progress}，可关闭后再查看。</p>}
       {(studio.error || report.error) && <p role="alert" className="notice error">{studio.error || report.error}</p>}
       {history.length > 0 && <h2>动图历史 · {history.length}</h2>}

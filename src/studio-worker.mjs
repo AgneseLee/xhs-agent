@@ -2,6 +2,7 @@ import { State } from './state.mjs';
 import { Studio } from './studio.mjs';
 import { analyzeBatch, synthesize, generateCover, generateTitles } from './inspiration.mjs';
 import { assembleGif, drawFrames, suggestStories } from './animation.mjs';
+import { planDrawing, renderDrawing } from './drawing.mjs';
 
 const [directory, payload] = process.argv.slice(2);
 const job = JSON.parse(payload);
@@ -70,6 +71,12 @@ async function run() {
     return;
   }
   if (action === 'gif') {
+    if (job.story.kind === 'drawing') {
+      const plan = await planDrawing(original);
+      studio.checkpoint(token, '正在绘制创作过程 GIF');
+      studio.saveAnimation(job, await renderDrawing(original, plan));
+      return;
+    }
     const sheet = await drawFrames(original, job.story);
     studio.checkpoint(token, '正在合成 GIF · ' + job.story.title);
     studio.saveAnimation(job, await assembleGif(original, sheet));

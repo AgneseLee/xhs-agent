@@ -172,25 +172,34 @@ function CoverImages({ studio, position }) {
   const url = `/api/studio?id=${id}&cover=${position}&v=${versions[position]}`;
   const stories = result.covers[position].stories;
   // Redrawing removes the old variants. Keep their GIFs in the original's history.
-  function historyFor(variant) {
-    return report.animations.filter(item => item.position === position &&
+  function historyFor(variant, drawing) {
+    return report.animations.filter(item => item.position === position && (item.story.kind === 'drawing') === drawing &&
       (item.version === versions[position] ? item.variant === variant : variant === null));
   }
-  function animationButton(variant, src, name) {
-    const count = historyFor(variant).length;
-    const hasStories = stories?.[variant ?? 'original'];
-    const suggest = !count && !hasStories;
-    return <button disabled={busy && suggest} aria-label={`${name} · 生成动图，已有 ${count} 张`} onClick={() => {
-      setAnimation({ variant, url: src });
-      if (suggest) start({ id, position, variant, version: versions[position], action: 'stories' });
-    }}>{count ? `动图 · ${count}` : '生成动图'}</button>;
+  function animationButtons(variant, src, name) {
+    const job = { id, position, variant, version: versions[position] };
+    const count = historyFor(variant, false).length;
+    const drawings = historyFor(variant, true).length;
+    const suggest = !count && !stories?.[variant ?? 'original'];
+    return <>
+      <button disabled={busy && suggest} aria-label={`${name} · 生成动图，已有 ${count} 张`} onClick={() => {
+        setAnimation({ variant, url: src, drawing: false });
+        if (suggest) start({ ...job, action: 'stories' });
+      }}>{count ? `动图 · ${count}` : '生成动图'}</button>
+      <button disabled={busy && !drawings} aria-label={`${name} · 生成创作过程 GIF，已有 ${drawings} 张`} onClick={() => {
+        setAnimation({ variant, url: src, drawing: true });
+        if (!drawings) start({ ...job, action: 'gif', kind: 'drawing' });
+      }}>{drawings ? `创作过程 · ${drawings}` : variant === null ? '生成创作过程 GIF' : '创作过程 GIF'}</button>
+    </>;
   }
   return <>
     <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={title} /></a>
     <div className="cover-actions">
       <button disabled={busy} onClick={() => generate('titles')}>生成 5 个标题</button>
       <button disabled={busy} onClick={() => generate('variants')}>生成 3 张变体</button>
-      {animationButton(null, url, title)}
+    </div>
+    <div className="cover-actions">
+      {animationButtons(null, url, title)}
     </div>
     <div className="cover-actions">
       <button disabled={busy} onClick={() => titles || images.length || stories ? setConfirm(true) : generate('cover')}>
@@ -203,7 +212,7 @@ function CoverImages({ studio, position }) {
     {drafting && <DraftDialog report={report} position={position} url={url}
       onSave={studio.saveDraft} onClose={() => setDrafting(false)} />}
     {animation && <CoverAnimation studio={studio} position={position} {...animation}
-      history={historyFor(animation.variant)} onClose={() => setAnimation(null)} />}
+      history={historyFor(animation.variant, animation.drawing)} onClose={() => setAnimation(null)} />}
     {confirm && <ConfirmationDialog title="重新生成封面？"
       message="重画成功后将清空候选标题、分镜选项和变体。已生成的 GIF 保留在原图的动图历史中。"
       onClose={() => setConfirm(false)} onConfirm={() => generate('cover')} />}
@@ -215,7 +224,7 @@ function CoverImages({ studio, position }) {
         return <div key={variant}>
           <a href={src} target="_blank" rel="noreferrer"><img src={src} loading="lazy" alt={name} /></a>
           <a href={src} download={name + '.png'} aria-label={'下载' + name}>下载</a>
-          {animationButton(variant, src, name)}
+          {animationButtons(variant, src, name)}
         </div>;
       })}
     </div>}

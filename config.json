@@ -6,7 +6,6 @@
       "desc": "搜索猫猫点赞并评论",
       "type": "search",
       "extraTimes": [
-        "14:08",
         "15:05"
       ],
       "starttime": "08:12",
@@ -23,7 +22,6 @@
       "type": "search",
       "enabled": true,
       "extraTimes": [
-        "15:28",
         "20:04"
       ],
       "starttime": "13:12",
@@ -38,7 +36,7 @@
       "id": 3,
       "desc": "发布最老的一条草稿",
       "type": "publish",
-      "enabled": true,
+      "enabled": false,
       "starttime": "19:52",
       "yieldBeforeSeconds": 30
     },
@@ -46,23 +44,21 @@
       "type": "search",
       "desc": "搜索鸭鸭并且点赞",
       "id": 1797174699643,
+      "extraTimes": [
+        "10:10"
+      ],
       "starttime": "18:19",
       "keyword": "鸭鸭",
       "actions": [
         "like"
       ],
-      "postCount": 6,
-      "extraTimes": [
-        "10:10",
-        "16:49"
-      ]
+      "postCount": 6
     },
     {
       "type": "search",
       "desc": "搜索狗狗并点赞",
       "id": 1797177874404,
       "extraTimes": [
-        "14:56",
         "21:23"
       ],
       "starttime": "10:31",
@@ -84,8 +80,7 @@
       "desc": "首页10条",
       "id": 1797352635000,
       "extraTimes": [
-        "12:34",
-        "17:55"
+        "12:34"
       ],
       "starttime": "09:44",
       "actions": [
@@ -99,8 +94,7 @@
       "desc": "搜索宠物插画并点赞，用作收集爆款",
       "id": 1797781856136,
       "extraTimes": [
-        "00:14",
-        "17:34"
+        "14:34"
       ],
       "starttime": "23:51",
       "keyword": "猫猫插画",

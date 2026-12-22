@@ -6,7 +6,7 @@ import { animalLimit } from './animals.mjs';
 import { enableAutoVacuum } from './storage.mjs';
 
 // Resolve the selected story on the server. A retry still works after refreshing the choices.
-function animationSelection(report, { action, position, variant, batch, choice, retry }) {
+function animationSelection(report, { action, position, variant, batch, choice, retry, kind }) {
   if (variant !== null && !report.variants[position]?.includes(variant)) throw new Error('变体不存在。');
   const stories = report.result.covers[position].stories?.[variant ?? 'original'];
   if (action === 'stories') return { variant, previous: stories?.choices };
@@ -15,6 +15,8 @@ function animationSelection(report, { action, position, variant, batch, choice, 
   if (retry !== undefined) {
     story = report.animations.find(item => item.id === retry && item.position === position &&
       item.version === report.versions[position] && item.variant === variant)?.story;
+  } else if (kind === 'drawing') {
+    story = { kind, title: '创作过程', steps: ['起稿', '结构与细节', '彩铅铺底', '彩铅叠色', '水彩环境', '完成展示'] };
   } else if (stories && stories.batch === batch && Number.isInteger(choice)) {
     story = stories.choices[choice];
   }
@@ -115,7 +117,7 @@ export class Studio {
     }
   }
 
-  start({ id, posts, animal = null, position, version, variant = null, batch, choice, retry,
+  start({ id, posts, animal = null, position, version, variant = null, batch, choice, retry, kind,
     action = position === undefined ? 'analyze' : 'cover' }) {
     return this.transaction(() => {
       if (this.db.prepare('SELECT 1 FROM reports WHERE token IS NOT NULL').get()) {
@@ -153,9 +155,9 @@ export class Studio {
           throw new Error('封面已更新，请重新选择。');
         }
         if (action === 'stories' || action === 'gif') {
-          Object.assign(job, animationSelection(report, { action, position, variant, batch, choice, retry }));
+          Object.assign(job, animationSelection(report, { action, position, variant, batch, choice, retry, kind }));
         }
-        progress = label[action] + ' · ' + cover.direction;
+        progress = (job.story?.kind === 'drawing' ? '正在规划创作过程' : label[action]) + ' · ' + cover.direction;
       }
       this.db.prepare('UPDATE reports SET token=?, updated=?, progress=?, error=NULL WHERE id=?')
         .run(token, now, progress, id);

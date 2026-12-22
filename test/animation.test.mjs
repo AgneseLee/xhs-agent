@@ -6,10 +6,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { assembleGif } from '../src/animation.mjs';
+import { renderDrawing } from '../src/drawing.mjs';
 import { Studio } from '../src/studio.mjs';
 import { DELETE, GET } from '../app/api/studio/route.js';
 
 const stories = ['点头', '招手', '抱紧'].map(title => ({ title, steps: ['起势', '抬头', '闭眼', title] }));
+const drawing = {
+  parts: [{ box: [200, 100, 800, 700], angle: 55 }],
+  washes: [{ box: [200, 780, 800, 890], angle: 0 }],
+};
 
 function image(background, size = 64) {
   return sharp({ create: { width: size, height: size, channels: 3, background } });
@@ -37,6 +42,34 @@ test('GIF plays the untouched source then four grid cells forward and back in th
   }
   assert.deepEqual(colors, ['ffff00', 'ff0000', '008000', '0000ff', '000000', '0000ff', '008000', 'ff0000']);
   await assert.rejects(assembleGif(original, original), /四格/);
+});
+
+test('drawing builds graphite, pencil and watercolor on fixed paper before holding the source', async () => {
+  const source = await sharp(Buffer.from(`<svg width="1080" height="1080" xmlns="http://www.w3.org/2000/svg">
+    <rect width="1080" height="1080" fill="white"/>
+    <circle cx="540" cy="432" r="324" fill="#ea9970"/>
+    <ellipse cx="540" cy="900" rx="300" ry="55" fill="#aad9ee"/>
+  </svg>`)).png().toBuffer();
+  const gif = await renderDrawing(source, drawing);
+  const meta = await sharp(gif, { animated: true }).metadata();
+  assert.deepEqual([meta.width, meta.pageHeight, meta.loop], [1080, 1080, 0]);
+  assert.deepEqual(meta.delay, [...Array(200).fill(80), 2400]);
+  const frame = page => sharp(gif, { page }).removeAlpha().raw().toBuffer();
+  const sample = (data, y) => [...data.subarray((y * 1080 + 540) * 3, (y * 1080 + 541) * 3)];
+  assert.ok((await frame(0)).every(value => value === 255));
+  const graphite = await frame(89);
+  assert.ok(graphite.some(value => value < 220));
+  for (let i = 0; i < graphite.length; i += 3) {
+    if (graphite[i] !== graphite[i + 1] || graphite[i] !== graphite[i + 2]) assert.fail('color before pencil stage');
+  }
+  const colored = await frame(169);
+  assert.deepEqual(sample(colored, 432), [234, 153, 112]);
+  assert.deepEqual(sample(colored, 900), [255, 255, 255]);
+  const wash = await frame(195);
+  assert.deepEqual(sample(wash, 900), [170, 217, 238]);
+  const final = await frame(200);
+  assert.deepEqual(sample(final, 432), sample(colored, 432));
+  assert.deepEqual(sample(final, 900), sample(wash, 900));
 });
 
 test('worker scopes GIFs to a selected image, keeps past runs and rejects stale choices', async t => {
@@ -67,10 +100,15 @@ import { join } from 'node:path';
 import assert from 'node:assert/strict';
 const home = process.env.CODEX_HOME;
 assert.deepEqual(readFileSync('cover.png'), readFileSync(join(home, 'expected.png')));
-const input = JSON.parse(readFileSync(0, 'utf8').trim().split('\\n').at(-1));
-if (process.argv.includes('--output-schema')) {
+const prompt = readFileSync(0, 'utf8').trim();
+if (prompt.includes('唯一构图基准')) {
+  assert.ok(process.argv.includes('--output-schema'));
+  assert.match(prompt, /85%～98%.*透明水彩/);
+  console.log(JSON.stringify(${JSON.stringify(drawing)}));
+} else if (process.argv.includes('--output-schema')) {
   console.log(JSON.stringify({ choices: ${JSON.stringify(stories)} }));
 } else {
+  const input = JSON.parse(prompt.split('\\n').at(-1));
   assert.equal(input.title, '招手');
   const thread_id = crypto.randomUUID();
   const folder = join(home, 'generated_images', thread_id);
@@ -129,6 +167,19 @@ if (process.argv.includes('--output-schema')) {
   assert.equal(studio.report(id).animations.length, 2);
   assert.equal(studio.report(id).result.covers[0].stories, undefined);
   assert.throws(() => studio.start({ ...source, action: 'stories' }), /封面已更新/);
+  assert.throws(() => studio.start({ ...source, action: 'gif', kind: 'drawing' }), /封面已更新/);
+  const variation = studio.start({ id, position: 0, action: 'variants' });
+  studio.saveVariant(variation.token, 0, variantPng);
+  studio.finish(variation.token);
+  const current = { action: 'gif', version: redraw.token, variant: studio.report(id).variants[0][0] };
+  const processGif = run({ ...current, kind: 'drawing' }).animations[0];
+  assert.equal(processGif.story.kind, 'drawing');
+  assert.equal(processGif.variant, current.variant);
+  assert.equal(processGif.story.steps.length, 6);
+  assert.throws(() => studio.start({ id, position: 0, ...current, variant: null, retry: processGif.id }), /分镜/);
+  const retryDrawing = studio.start({ id, position: 0, ...current, retry: processGif.id });
+  assert.deepEqual(retryDrawing.story, processGif.story);
+  studio.finish(retryDrawing.token);
   studio.deleteCover(id, 0);
   assert.equal(studio.report(id).animations.length, 0);
   const last = studio.start({ id, position: 1, action: 'stories', version: token });

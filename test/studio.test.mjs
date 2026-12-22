@@ -276,6 +276,8 @@ console.log(JSON.stringify({ insights: [], covers }));
     assert.ok(cover.prompt.includes(cover.direction));
     assert.ok(cover.prompt.includes(`主角：${cover.animal}`));
     assert.match(cover.prompt, /彩铅颗粒.*纸白.*成束概括/s);
+    assert.match(cover.prompt, /60%～75%.*核心道具全用彩铅.*所有环境元素用透明水彩/s);
+    assert.doesNotMatch(cover.prompt, /小贴纸式|无渐变、底纹|70%–80%/);
     assert.doesNotMatch(cover.prompt, /深棕点眼|奶油黄的软团子|小豆眼|细密/);
   }
 });
@@ -292,6 +294,7 @@ const prompt = readFileSync(0, 'utf8');
 const variant = prompt.includes('改变姿势');
 assert.deepEqual(images.map(file => basename(file)), variant ? ['cover.png'] : ['duck-strawberry.png', 'duck.png']);
 assert.equal(prompt.includes('以图一为主'), !variant);
+assert.match(prompt, /核心道具全用彩铅.*透明水彩.*水痕/s);
 assert.doesNotMatch(prompt, /小豆眼/);
 for (const file of images) assert.ok(readFileSync(file).length);
 const thread_id = crypto.randomUUID();
